@@ -1,6 +1,6 @@
-﻿import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { Logger } from '@nestjs/common';
+import { Logger, ServiceUnavailableException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { GoogleCalendarService } from './google-calendar.service.js';
 import { ConfigService } from '@nestjs/config';
@@ -104,7 +104,7 @@ describe('GoogleCalendarService', () => {
     expect(mockInsert).toHaveBeenCalled();
   });
 
-  it('warns and uses fallback links when credentials are missing', async () => {
+  it('throws ServiceUnavailableException when credentials are missing', async () => {
     const service = await buildService(
       createConfigMock({
         GOOGLE_CLIENT_ID: '',
@@ -113,14 +113,19 @@ describe('GoogleCalendarService', () => {
       }),
     );
 
-    const result = await service.createInterviewEvent({
-      title: 'Scholar Interview',
-      startTime: new Date('2026-09-01T10:00:00.000Z'),
-      attendeeEmails: ['student@example.com'],
-    });
+    await expect(
+      service.createInterviewEvent({
+        title: 'Scholar Interview',
+        startTime: new Date('2026-09-01T10:00:00.000Z'),
+        attendeeEmails: ['student@example.com'],
+      }),
+    ).rejects.toThrow(
+      new ServiceUnavailableException(
+        'Google Meet integration is not configured. Please set GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and GOOGLE_REFRESH_TOKEN, or provide a manual Google Meet link.',
+      ),
+    );
 
     expect(mockInsert).not.toHaveBeenCalled();
-    expect(result.meetingUrl).toMatch(/^https:\/\/meet\.jit\.si\//);
   });
 
   describe('createInterviewEvent', () => {
@@ -131,10 +136,12 @@ describe('GoogleCalendarService', () => {
         title: 'Scholar Interview',
         startTime: new Date('2026-09-01T10:00:00.000Z'),
         attendeeEmails: ['student@example.com'],
-        manualLink: 'https://meet.jit.si/manual',
+        manualLink: 'https://meet.google.com/man-uall-ink',
       });
 
-      expect(result).toEqual({ meetingUrl: 'https://meet.jit.si/manual' });
+      expect(result).toEqual({
+        meetingUrl: 'https://meet.google.com/man-uall-ink',
+      });
       expect(mockInsert).not.toHaveBeenCalled();
     });
 
@@ -236,22 +243,41 @@ describe('GoogleCalendarService', () => {
       expect(result.meetingUrl).toBe('https://meet.google.com/xyz');
     });
 
-    it('generates a Jitsi Meet fallback when the calendar API fails', async () => {
-      mockInsert.mockRejectedValue(new Error('invalid refresh token'));
+    it('throws an invalid_grant ServiceUnavailableException when OAuth authorization expires', async () => {
+      mockInsert.mockRejectedValue(new Error('invalid_grant'));
       const service = await buildService(createConfigMock());
 
-      const result = await service.createInterviewEvent({
-        title: 'Scholar Interview with Juan!',
-        startTime: new Date('2026-09-01T10:00:00.000Z'),
-        attendeeEmails: ['student@example.com'],
-      });
-
-      expect(result.meetingUrl).toMatch(
-        /^https:\/\/meet\.jit\.si\/viascholar-scholar-interview-with-/,
+      await expect(
+        service.createInterviewEvent({
+          title: 'Scholar Interview with Juan!',
+          startTime: new Date('2026-09-01T10:00:00.000Z'),
+          attendeeEmails: ['student@example.com'],
+        }),
+      ).rejects.toThrow(
+        new ServiceUnavailableException(
+          'Google Calendar authorization has expired (invalid_grant). Please generate a new GOOGLE_REFRESH_TOKEN, or paste a manual Google Meet link.',
+        ),
       );
     });
 
-    it('generates a Jitsi fallback when the event data has no usable link', async () => {
+    it('throws ServiceUnavailableException when the calendar API fails', async () => {
+      mockInsert.mockRejectedValue(new Error('calendar timeout'));
+      const service = await buildService(createConfigMock());
+
+      await expect(
+        service.createInterviewEvent({
+          title: 'Scholar Interview with Juan!',
+          startTime: new Date('2026-09-01T10:00:00.000Z'),
+          attendeeEmails: ['student@example.com'],
+        }),
+      ).rejects.toThrow(
+        new ServiceUnavailableException(
+          'Failed to create a Google Meet link via Google Calendar. Please try again or paste a manual Google Meet link.',
+        ),
+      );
+    });
+
+    it('throws ServiceUnavailableException when the event data has no usable Meet link', async () => {
       mockInsert.mockResolvedValue({
         data: {
           id: 'event-123',
@@ -261,13 +287,17 @@ describe('GoogleCalendarService', () => {
       });
       const service = await buildService(createConfigMock());
 
-      const result = await service.createInterviewEvent({
-        title: 'Interview',
-        startTime: new Date('2026-09-01T10:00:00.000Z'),
-        attendeeEmails: ['student@example.com'],
-      });
-
-      expect(result.meetingUrl).toMatch(/^https:\/\/meet\.jit\.si\//);
+      await expect(
+        service.createInterviewEvent({
+          title: 'Interview',
+          startTime: new Date('2026-09-01T10:00:00.000Z'),
+          attendeeEmails: ['student@example.com'],
+        }),
+      ).rejects.toThrow(
+        new ServiceUnavailableException(
+          'Google Calendar created the event, but did not return a Google Meet link. Please try again or paste a manual Google Meet link.',
+        ),
+      );
     });
   });
 
@@ -277,11 +307,11 @@ describe('GoogleCalendarService', () => {
 
       const result = await service.updateInterviewEvent('event-123', {
         newStartTime: new Date('2026-09-01T10:00:00.000Z'),
-        manualLink: 'https://meet.jit.si/manual',
+        manualLink: 'https://meet.google.com/man-uall-ink',
       });
 
       expect(result).toEqual({
-        meetingUrl: 'https://meet.jit.si/manual',
+        meetingUrl: 'https://meet.google.com/man-uall-ink',
         eventId: 'event-123',
       });
       expect(mockPatch).not.toHaveBeenCalled();
