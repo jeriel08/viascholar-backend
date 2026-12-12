@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   Logger,
   NotFoundException,
@@ -48,9 +49,24 @@ export class DocumentsStorageService {
   ) {
     const scholar = await this.prisma.scholarProfile.findUnique({
       where: { user_id: userId },
+      include: { user: { select: { role: true } } },
     });
     if (!scholar) {
       throw new NotFoundException('Scholar profile not found.');
+    }
+
+    const userRole = (scholar as { user?: { role?: Role } }).user?.role;
+    if (userRole === Role.APPLICANT) {
+      const existingDocs = await this.prisma.scholarDocument.findMany({
+        where: { scholar_profile_id: scholar.profile_id },
+        select: { document_id: true },
+        take: 1,
+      });
+      if (existingDocs && existingDocs.length > 0) {
+        throw new ConflictException(
+          'You have already uploaded an application document. Please replace or remove your existing document instead of uploading another one.',
+        );
+      }
     }
 
     const yearLevel = this.getScholarYearLevel(scholar.current_year_level);

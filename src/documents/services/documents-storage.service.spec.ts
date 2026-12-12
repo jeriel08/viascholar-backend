@@ -1,7 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { BadRequestException, Logger, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
+import { Role } from '../../generated/prisma/enums.js';
 import { DocumentsStorageService } from './documents-storage.service.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { CloudinaryService } from '../../cloudinary/cloudinary.service.js';
@@ -152,6 +158,31 @@ describe('DocumentsStorageService', () => {
       await expect(
         service.uploadDocument(7, [makeFile(1024)], 'TOR'),
       ).rejects.toThrow(new NotFoundException('Scholar profile not found.'));
+    });
+
+    it('rejects a second upload when an APPLICANT already has an uploaded document', async () => {
+      prisma.scholarProfile.findUnique.mockResolvedValue(
+        makeScholar({ user: { role: Role.APPLICANT } }),
+      );
+      prisma.scholarDocument.findMany.mockResolvedValue([{ document_id: 55 }]);
+
+      await expect(
+        service.uploadDocument(7, [makeFile(1024)], 'Form 138'),
+      ).rejects.toThrow(ConflictException);
+
+      expect(cloudinary.uploadBuffer).not.toHaveBeenCalled();
+      expect(prisma.scholarDocument.create).not.toHaveBeenCalled();
+    });
+
+    it('allows an APPLICANT to upload when they have no existing documents', async () => {
+      prisma.scholarProfile.findUnique.mockResolvedValue(
+        makeScholar({ user: { role: Role.APPLICANT } }),
+      );
+      prisma.scholarDocument.findMany.mockResolvedValue([]);
+
+      await service.uploadDocument(7, [makeFile(1024)], 'Form 138');
+
+      expect(prisma.scholarDocument.create).toHaveBeenCalledTimes(1);
     });
 
     it('defaults the document type to Form 138 for a 1st-year student', async () => {
@@ -572,6 +603,19 @@ describe('DocumentsStorageService', () => {
         where: Record<string, unknown>;
       };
       expect(call.where.document_type).toBeUndefined();
+    });
+
+    it('returns existing documents for an APPLICANT without throwing ConflictException', async () => {
+      prisma.scholarProfile.findUnique.mockResolvedValue(
+        makeScholar({ user: { role: Role.APPLICANT } }),
+      );
+      prisma.scholarDocument.findMany.mockResolvedValue([
+        { document_id: 55, document_type: 'Form 138', label: 'Form 138' },
+      ]);
+
+      const result = await service.getMyDocuments(7);
+
+      expect(result).toHaveLength(1);
     });
   });
 
