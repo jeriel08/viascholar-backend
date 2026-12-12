@@ -488,6 +488,7 @@ describe('ScholarBaselineService', () => {
       expect(cache.del).toHaveBeenCalledWith('baseline:scholar:7');
       expect(cache.del).toHaveBeenCalledWith('baseline:review:11');
       expect(cache.del).toHaveBeenCalledWith('dashboard:scholar:7');
+      expect(cache.del).toHaveBeenCalledWith('auth:jwt-user:7');
       expect(result.message).toBe(
         'Institution grading configuration confirmed.',
       );
@@ -814,6 +815,7 @@ describe('ScholarBaselineService', () => {
       expect(cache.del).toHaveBeenCalledWith('baseline:scholar:7');
       expect(cache.del).toHaveBeenCalledWith('baseline:review:11');
       expect(cache.del).toHaveBeenCalledWith('dashboard:scholar:7');
+      expect(cache.del).toHaveBeenCalledWith('auth:jwt-user:7');
       expect(cache.delPattern).toHaveBeenCalledWith('dashboard:coordinator:');
       expect(cache.delPattern).toHaveBeenCalledWith('dashboard:grantor:');
       expect(result).toEqual({

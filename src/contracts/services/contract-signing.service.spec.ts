@@ -12,6 +12,8 @@ import { NotificationsService } from '../../notifications/notifications.service.
 import { PdfStamperService } from './pdf-stamper.service.js';
 import { ConfigService } from '@nestjs/config';
 import { Role } from '../../generated/prisma/enums.js';
+import { AppCacheService } from '../../common/cache/app-cache.service.js';
+import { jwtUserCacheKey } from '../../auth/strategies/jwt.strategy.js';
 
 // Asymmetric matchers are untyped; cast once so nested properties satisfy the linter.
 const anyArg = (ctor: unknown) => expect.any(ctor) as unknown;
@@ -92,6 +94,7 @@ describe('ContractSigningService', () => {
   let events: ReturnType<typeof createEventsMock>;
   let notifications: ReturnType<typeof createNotificationsMock>;
   let pdfStamper: ReturnType<typeof createPdfStamperMock>;
+  let cache: { del: ReturnType<typeof vi.fn> };
 
   beforeEach(async () => {
     prisma = createPrismaMock();
@@ -101,6 +104,7 @@ describe('ContractSigningService', () => {
     events = createEventsMock();
     notifications = createNotificationsMock();
     pdfStamper = createPdfStamperMock();
+    cache = { del: vi.fn() };
 
     prisma.contract.findUnique.mockResolvedValue(makeContract());
     prisma.contract.update.mockResolvedValue(
@@ -136,6 +140,7 @@ describe('ContractSigningService', () => {
         { provide: NotificationsService, useValue: notifications },
         { provide: PdfStamperService, useValue: pdfStamper },
         { provide: ConfigService, useValue: createConfigMock() },
+        { provide: AppCacheService, useValue: cache },
       ],
     }).compile();
 
@@ -398,11 +403,25 @@ describe('ContractSigningService', () => {
       expect(result).toEqual(makeContract({ status: 'SIGNED' }));
     });
 
-    it('does not emit promotion events when the user is already a scholar', async () => {
+    it('invalidates the JWT user cache before emitting user:role_promoted when promoting an applicant', async () => {
+      await service.signContract(7, 77, signingOptions);
+
+      expect(cache.del).toHaveBeenCalledWith(jwtUserCacheKey(7));
+      const delOrder = cache.del.mock.invocationCallOrder[0];
+      const emitOrder = events.emitToUser.mock.invocationCallOrder.find(
+        (_, i) => events.emitToUser.mock.calls[i]?.[1] === 'user:role_promoted',
+      );
+      expect(delOrder).toBeDefined();
+      expect(emitOrder).toBeDefined();
+      expect(delOrder).toBeLessThan(emitOrder!);
+    });
+
+    it('does not emit promotion events or clear JWT cache when the user is already a scholar', async () => {
       prisma.user.updateMany.mockResolvedValue({ count: 0 });
 
       await service.signContract(7, 77, signingOptions);
 
+      expect(cache.del).not.toHaveBeenCalled();
       expect(events.emitToStaff).toHaveBeenCalledTimes(1);
       expect(events.emitToStaff).not.toHaveBeenCalledWith(
         'user:role_promoted',

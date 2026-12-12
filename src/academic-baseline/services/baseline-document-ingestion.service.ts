@@ -15,6 +15,7 @@ import {
   ProspectusOcrService,
 } from '../prospectus-ocr.service.js';
 import { AppCacheService } from '../../common/cache/app-cache.service.js';
+import { jwtUserCacheKey } from '../../auth/strategies/jwt.strategy.js';
 import {
   archiveProspectusToHistory,
   findLatestApprovedShift,
@@ -369,6 +370,11 @@ export class BaselineDocumentIngestionService {
       },
     });
 
+    await this.cacheService.del(`baseline:scholar:${userId}`);
+    await this.cacheService.del(`baseline:review:${scholar.profile_id}`);
+    await this.cacheService.del(`dashboard:scholar:${userId}`);
+    await this.cacheService?.del?.(jwtUserCacheKey(userId));
+
     this.eventsGateway.emitToUser(userId, 'baseline:prospectus_processed', {
       prospectusId: prospectus.prospectus_id,
       subjectsCount: extracted.subjects.length,
@@ -379,10 +385,6 @@ export class BaselineDocumentIngestionService {
       studentName: `${scholar.first_name} ${scholar.last_name}`.trim(),
       subjectsCount: extracted.subjects.length,
     });
-
-    await this.cacheService.del(`baseline:scholar:${userId}`);
-    await this.cacheService.del(`baseline:review:${scholar.profile_id}`);
-    await this.cacheService.del(`dashboard:scholar:${userId}`);
 
     return {
       message:

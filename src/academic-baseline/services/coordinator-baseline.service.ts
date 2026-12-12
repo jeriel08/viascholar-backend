@@ -11,6 +11,7 @@ import { EventsGateway } from '../../events/events.gateway.js';
 import { BatchUpdateSubjectsDto } from '../dto/batch-update-subjects.dto.js';
 import { FreezeBaselineDto } from '../dto/freeze-baseline.dto.js';
 import { AppCacheService } from '../../common/cache/app-cache.service.js';
+import { jwtUserCacheKey } from '../../auth/strategies/jwt.strategy.js';
 import { ProspectusTransitionService } from '../../documents/services/prospectus-transition.service.js';
 import {
   findLatestApprovedShift,
@@ -493,6 +494,22 @@ export class CoordinatorBaselineService {
       academic_baseline_status: 'BASELINE_FROZEN',
     };
 
+    if (prospectus.scholar_profile?.user_id) {
+      await this.cacheService.del(
+        `baseline:scholar:${prospectus.scholar_profile.user_id}`,
+      );
+      await this.cacheService.del(
+        `dashboard:scholar:${prospectus.scholar_profile.user_id}`,
+      );
+      await this.cacheService?.del?.(
+        jwtUserCacheKey(prospectus.scholar_profile.user_id),
+      );
+    }
+    await this.cacheService.del(
+      `baseline:review:${prospectus.scholar_profile_id}`,
+    );
+    await this.cacheService.delPattern('dashboard:coordinator:');
+
     this.eventsGateway.emitToStaff('baseline:frozen', payload);
     if (prospectus.scholar_profile.user_id) {
       this.eventsGateway.emitToUser(
@@ -501,19 +518,6 @@ export class CoordinatorBaselineService {
         payload,
       );
     }
-
-    if (prospectus.scholar_profile?.user_id) {
-      await this.cacheService.del(
-        `baseline:scholar:${prospectus.scholar_profile.user_id}`,
-      );
-      await this.cacheService.del(
-        `dashboard:scholar:${prospectus.scholar_profile.user_id}`,
-      );
-    }
-    await this.cacheService.del(
-      `baseline:review:${prospectus.scholar_profile_id}`,
-    );
-    await this.cacheService.delPattern('dashboard:coordinator:');
 
     try {
       await this.prospectusTransitionService?.checkAndNotifyGraduationReadiness(
@@ -578,6 +582,9 @@ export class CoordinatorBaselineService {
       );
       await this.cacheService.del(
         `dashboard:scholar:${prospectus.scholar_profile.user_id}`,
+      );
+      await this.cacheService?.del?.(
+        jwtUserCacheKey(prospectus.scholar_profile.user_id),
       );
     }
     await this.cacheService.del(

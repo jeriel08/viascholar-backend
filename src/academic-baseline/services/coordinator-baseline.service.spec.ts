@@ -504,6 +504,7 @@ describe('CoordinatorBaselineService', () => {
 
       expect(cache.del).toHaveBeenCalledWith('baseline:scholar:7');
       expect(cache.del).toHaveBeenCalledWith('dashboard:scholar:7');
+      expect(cache.del).toHaveBeenCalledWith('auth:jwt-user:7');
       expect(cache.del).toHaveBeenCalledWith('baseline:review:11');
       expect(cache.delPattern).toHaveBeenCalledWith('dashboard:coordinator:');
       expect(result).toEqual({
@@ -615,6 +616,7 @@ describe('CoordinatorBaselineService', () => {
       });
       expect(cache.del).toHaveBeenCalledWith('baseline:scholar:7');
       expect(cache.del).toHaveBeenCalledWith('dashboard:scholar:7');
+      expect(cache.del).toHaveBeenCalledWith('auth:jwt-user:7');
       expect(cache.del).toHaveBeenCalledWith('baseline:review:11');
       expect(cache.delPattern).toHaveBeenCalledWith('dashboard:coordinator:');
       expect(result).toEqual({

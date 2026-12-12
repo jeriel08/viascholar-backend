@@ -11,6 +11,7 @@ import { AuditService } from '../../audit/audit.service.js';
 import { CloudinaryService } from '../../cloudinary/cloudinary.service.js';
 import { EventsGateway } from '../../events/events.gateway.js';
 import { AppCacheService } from '../../common/cache/app-cache.service.js';
+import { jwtUserCacheKey } from '../../auth/strategies/jwt.strategy.js';
 import { MailService } from '../../mail/mail.service.js';
 import { NotificationsService } from '../../notifications/notifications.service.js';
 import {
@@ -851,6 +852,15 @@ export class AcademicChangeRequestService {
       }
     }
 
+    await Promise.all([
+      this.cacheService.del(`baseline:scholar:${scholarUserId}`),
+      this.cacheService.del(`baseline:review:${existing.scholar_profile_id}`),
+      this.cacheService.del(`dashboard:scholar:${scholarUserId}`),
+      this.cacheService?.del?.(jwtUserCacheKey(scholarUserId)),
+      this.cacheService.delPattern('dashboard:coordinator:'),
+      this.cacheService.delPattern('dashboard:'),
+    ]);
+
     const socketPayload = {
       request_id: existing.request_id,
       scholar_profile_id: existing.scholar_profile_id,
@@ -859,13 +869,5 @@ export class AcademicChangeRequestService {
     };
     this.eventsGateway.emitToStaff('academic_change:reviewed', socketPayload);
     this.eventsGateway.emitToUser(scholarUserId, 'academic_change:reviewed', socketPayload);
-
-    await Promise.all([
-      this.cacheService.del(`baseline:scholar:${scholarUserId}`),
-      this.cacheService.del(`baseline:review:${existing.scholar_profile_id}`),
-      this.cacheService.del(`dashboard:scholar:${scholarUserId}`),
-      this.cacheService.delPattern('dashboard:coordinator:'),
-      this.cacheService.delPattern('dashboard:'),
-    ]);
   }
 }

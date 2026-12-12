@@ -12,6 +12,7 @@ import { EventsGateway } from '../../events/events.gateway.js';
 import { SelectSchoolDto } from '../dto/select-school.dto.js';
 import { BatchUpdateSubjectsDto } from '../dto/batch-update-subjects.dto.js';
 import { AppCacheService } from '../../common/cache/app-cache.service.js';
+import { jwtUserCacheKey } from '../../auth/strategies/jwt.strategy.js';
 import {
   findLatestApprovedShift,
   pruneStalePreShiftSubjects,
@@ -122,6 +123,7 @@ export class ScholarBaselineService {
                 data: { academic_baseline_status: 'PENDING_SHIFT_PROSPECTUS' },
               });
               scholar.academic_baseline_status = 'PENDING_SHIFT_PROSPECTUS';
+              await this.cacheService?.del?.(jwtUserCacheKey(userId));
               await this.prisma.scholarProspectus.update({
                 where: { prospectus_id: staleProspectus.prospectus_id },
                 data: { status: 'DRAFT' },
@@ -134,6 +136,7 @@ export class ScholarBaselineService {
               data: { academic_baseline_status: 'PENDING_SHIFT_PROSPECTUS' },
             });
             scholar.academic_baseline_status = 'PENDING_SHIFT_PROSPECTUS';
+            await this.cacheService?.del?.(jwtUserCacheKey(userId));
 
             if (
               staleProspectus &&
@@ -424,15 +427,16 @@ export class ScholarBaselineService {
       `Scholar selected school grading system '${updated.school_grading_system?.school_name}' (ID: ${targetSchoolId}).`,
     );
 
+    await this.cacheService.del(`baseline:scholar:${userId}`);
+    await this.cacheService.del(`baseline:review:${scholar.profile_id}`);
+    await this.cacheService.del(`dashboard:scholar:${userId}`);
+    await this.cacheService?.del?.(jwtUserCacheKey(userId));
+
     this.eventsGateway.emitToUser(userId, 'baseline:school_selected', {
       school_id: targetSchoolId,
       school_name: updated.school_grading_system?.school_name,
       academic_baseline_status: updated.academic_baseline_status,
     });
-
-    await this.cacheService.del(`baseline:scholar:${userId}`);
-    await this.cacheService.del(`baseline:review:${scholar.profile_id}`);
-    await this.cacheService.del(`dashboard:scholar:${userId}`);
 
     return {
       message: 'Institution grading configuration confirmed.',
@@ -654,18 +658,19 @@ export class ScholarBaselineService {
       submittedAt: new Date().toISOString(),
     };
 
+    await this.cacheService.del(`baseline:scholar:${userId}`);
+    await this.cacheService.del(`baseline:review:${scholar.profile_id}`);
+    await this.cacheService.del(`dashboard:scholar:${userId}`);
+    await this.cacheService?.del?.(jwtUserCacheKey(userId));
+    await this.cacheService.delPattern('dashboard:coordinator:');
+    await this.cacheService.delPattern('dashboard:grantor:');
+
     this.eventsGateway.emitToStaff('baseline:submitted_for_review', payload);
     this.eventsGateway.emitToUser(
       userId,
       'baseline:submitted_for_review',
       payload,
     );
-
-    await this.cacheService.del(`baseline:scholar:${userId}`);
-    await this.cacheService.del(`baseline:review:${scholar.profile_id}`);
-    await this.cacheService.del(`dashboard:scholar:${userId}`);
-    await this.cacheService.delPattern('dashboard:coordinator:');
-    await this.cacheService.delPattern('dashboard:grantor:');
 
     return {
       message: 'Academic baseline submitted for coordinator review.',
@@ -1256,6 +1261,7 @@ export class ScholarBaselineService {
                 archive_notes: archiveNotes,
               },
             });
+            await this.cacheService?.del?.(jwtUserCacheKey(userId));
           }
           if (typeof (this.prisma as any).contract?.updateMany === 'function') {
             await (this.prisma as any).contract.updateMany({

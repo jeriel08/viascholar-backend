@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../prisma/prisma.service.js';
@@ -13,6 +14,8 @@ import { Role } from '../../generated/prisma/enums.js';
 import { PdfStamperService } from './pdf-stamper.service.js';
 import { RequestContractChangesDto } from '../dto/request-contract-changes.dto.js';
 import { NotificationsService } from '../../notifications/notifications.service.js';
+import { AppCacheService } from '../../common/cache/app-cache.service.js';
+import { jwtUserCacheKey } from '../../auth/strategies/jwt.strategy.js';
 
 export interface SignContractOptions {
   signatureBuffer?: Buffer;
@@ -34,6 +37,7 @@ export class ContractSigningService {
     private configService: ConfigService,
     private eventsGateway: EventsGateway,
     private notificationsService: NotificationsService,
+    @Optional() private cacheService?: AppCacheService,
   ) {
     this.frontendUrl =
       this.configService.get<string>('FRONTEND_URL') || 'http://localhost:3000';
@@ -257,6 +261,10 @@ export class ContractSigningService {
         promoted: userUpdate.count > 0,
       };
     });
+
+    if (promoted) {
+      await this.cacheService?.del?.(jwtUserCacheKey(userId));
+    }
 
     // 6. Comprehensive Audit Logging
     await this.auditService.log(
