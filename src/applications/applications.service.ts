@@ -435,7 +435,6 @@ export class ApplicationsService {
             scholar_profile: true,
           },
         },
-        documents: true,
       },
     });
 

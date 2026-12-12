@@ -918,22 +918,22 @@ export class SettingsService implements OnModuleInit {
   // 1. Get all configured schools (institutions)
   async getSchools(onlyActive = false, includeArchived = false) {
     const cacheKey = `settings:schools_list:${onlyActive ? 'active' : 'all'}:${includeArchived ? 'archived' : 'live'}`;
-    const cached = await this.cacheService.get(cacheKey);
-    if (cached) return cached;
-
-    const schools = await this.prisma.school.findMany({
-      where: {
-        ...(onlyActive ? { is_active: true } : {}),
-        ...(includeArchived ? {} : { archived_at: null }),
+    return this.cacheService.wrap(
+      cacheKey,
+      async () => {
+        return this.prisma.school.findMany({
+          where: {
+            ...(onlyActive ? { is_active: true } : {}),
+            ...(includeArchived ? {} : { archived_at: null }),
+          },
+          include: {
+            grading_system: true,
+          },
+          orderBy: { school_name: 'asc' },
+        });
       },
-      include: {
-        grading_system: true,
-      },
-      orderBy: { school_name: 'asc' },
-    });
-
-    await this.cacheService.set(cacheKey, schools, 300);
-    return schools;
+      5 * 60 * 1000,
+    );
   }
 
   private async resolveOrCreateGradingSystem(
@@ -1250,25 +1250,32 @@ export class SettingsService implements OnModuleInit {
    * Returns active Grantor and Coordinator email contacts for applicant/scholar inquiries.
    */
   async getStaffContacts() {
-    const [grantorUser, coordinatorUser] =
-      typeof (this.prisma as any).user?.findFirst === 'function'
-        ? await Promise.all([
-            this.prisma.user.findFirst({
-              where: { role: 'GRANTOR', is_active: true },
-              orderBy: { user_id: 'asc' },
-              select: { email: true },
-            }),
-            this.prisma.user.findFirst({
-              where: { role: 'COORDINATOR', is_active: true },
-              orderBy: { user_id: 'asc' },
-              select: { email: true },
-            }),
-          ])
-        : [null, null];
+    return this.cacheService.wrap(
+      'settings:staff_contacts',
+      async () => {
+        const [grantorUser, coordinatorUser] =
+          typeof (this.prisma as any).user?.findFirst === 'function'
+            ? await Promise.all([
+                this.prisma.user.findFirst({
+                  where: { role: 'GRANTOR', is_active: true },
+                  orderBy: { user_id: 'asc' },
+                  select: { email: true },
+                }),
+                this.prisma.user.findFirst({
+                  where: { role: 'COORDINATOR', is_active: true },
+                  orderBy: { user_id: 'asc' },
+                  select: { email: true },
+                }),
+              ])
+            : [null, null];
 
-    return {
-      grantor_email: grantorUser?.email || 'grantor@viascholar.com',
-      coordinator_email: coordinatorUser?.email || 'coordinator@viascholar.com',
-    };
+        return {
+          grantor_email: grantorUser?.email || 'grantor@viascholar.com',
+          coordinator_email:
+            coordinatorUser?.email || 'coordinator@viascholar.com',
+        };
+      },
+      5 * 60 * 1000,
+    );
   }
 }

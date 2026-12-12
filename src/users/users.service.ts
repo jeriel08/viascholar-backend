@@ -194,6 +194,7 @@ export class UsersService {
     // Invalidate cached dashboard metrics and JWT user cache on staff or scholar status change
     await this.cacheService.delPattern('dashboard:');
     await this.cacheService.del?.(jwtUserCacheKey(targetUserId));
+    await this.cacheService.del?.('settings:staff_contacts');
 
     this.eventsGateway.emitToAdmin('user:status_updated', {
       userId: targetUserId,

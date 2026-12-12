@@ -1084,36 +1084,41 @@ describe('SettingsService', () => {
   describe('getSchools', () => {
     it('returns the cached list when present', async () => {
       const cached = [makeSchool()];
-      cache.get.mockResolvedValue(cached);
+      cache.wrap.mockResolvedValue(cached);
 
       const result = await service.getSchools();
 
+      expect(cache.wrap).toHaveBeenCalledWith(
+        'settings:schools_list:all:live',
+        anyArg(Function),
+        5 * 60 * 1000,
+      );
       expect(prisma.school.findMany).not.toHaveBeenCalled();
       expect(result).toBe(cached);
-      expect(cache.set).not.toHaveBeenCalled();
     });
 
-    it('queries and caches schools when not cached (excluding archived)', async () => {
-      cache.get.mockResolvedValue(undefined);
+    it('queries and caches schools for 5 minutes when not cached (excluding archived)', async () => {
       const result = await service.getSchools();
 
+      expect(cache.wrap).toHaveBeenCalledWith(
+        'settings:schools_list:all:live',
+        anyArg(Function),
+        5 * 60 * 1000,
+      );
       expect(prisma.school.findMany).toHaveBeenCalledWith(
         objectMatching({ where: { archived_at: null } }),
-      );
-      expect(cache.set).toHaveBeenCalledWith(
-        'settings:schools_list:all:live',
-        [makeSchool()],
-        300,
       );
       expect(result).toEqual([makeSchool()]);
     });
 
     it('filters to active schools and uses the active key', async () => {
-      cache.get.mockResolvedValue(undefined);
-
       await service.getSchools(true);
 
-      expect(cache.get).toHaveBeenCalledWith('settings:schools_list:active:live');
+      expect(cache.wrap).toHaveBeenCalledWith(
+        'settings:schools_list:active:live',
+        anyArg(Function),
+        5 * 60 * 1000,
+      );
       expect(prisma.school.findMany).toHaveBeenCalledWith(
         objectMatching({ where: { is_active: true, archived_at: null } }),
       );
@@ -1399,6 +1404,22 @@ describe('SettingsService', () => {
         school_id: 5,
       });
       expect(result.message).toContain('archived');
+    });
+  });
+
+  describe('getStaffContacts', () => {
+    it('caches and returns staff contacts for 5 minutes', async () => {
+      const result = await service.getStaffContacts();
+
+      expect(cache.wrap).toHaveBeenCalledWith(
+        'settings:staff_contacts',
+        anyArg(Function),
+        5 * 60 * 1000,
+      );
+      expect(result).toEqual({
+        grantor_email: 'grantor@viascholar.com',
+        coordinator_email: 'coordinator@viascholar.com',
+      });
     });
   });
 });

@@ -24,7 +24,12 @@ import { MailService } from '../mail/mail.service.js';
 
 import { Optional } from '@nestjs/common';
 import { randomInt } from 'node:crypto';
+import { AppCacheService } from '../common/cache/app-cache.service.js';
 import { SmsService } from '../sms/sms.service.js';
+import {
+  JWT_USER_CACHE_TTL_MS,
+  jwtUserCacheKey,
+} from './strategies/jwt.strategy.js';
 import {
   USER_SETTINGS_AUDIT_ACTION,
   type StoredUserSettingsRecord,
@@ -75,7 +80,79 @@ export class AuthService {
     private mailService: MailService,
     private configService: ConfigService,
     @Optional() private smsService?: SmsService,
+    @Optional() private cacheService?: AppCacheService,
   ) {}
+
+  private async warmJwtUserCache(
+    user: {
+      user_id: number;
+      is_active?: boolean;
+      password_hash?: string | null;
+      scholar_profile?:
+        | ({
+            academic_baseline_status?: string | null;
+            first_name?: string | null;
+            middle_name?: string | null;
+            last_name?: string | null;
+            suffix?: string | null;
+            gender?: string | null;
+            bio?: string | null;
+            avatar_url?: string | null;
+            banner_url?: string | null;
+          } & Record<string, unknown>)
+        | null;
+      employee?:
+        | ({
+            first_name?: string | null;
+            middle_name?: string | null;
+            last_name?: string | null;
+            suffix?: string | null;
+            gender?: string | null;
+            bio?: string | null;
+            avatar_url?: string | null;
+            banner_url?: string | null;
+          } & Record<string, unknown>)
+        | null;
+    } & Record<string, unknown>,
+  ): Promise<void> {
+    if (!this.cacheService || user.is_active === false) {
+      return;
+    }
+
+    const baselineStatus = user.scholar_profile?.academic_baseline_status;
+    if (
+      baselineStatus &&
+      [
+        'PENDING_SCHOOL_SELECTION',
+        'PENDING_PROSPECTUS',
+        'PENDING_HISTORICAL_CCG',
+      ].includes(baselineStatus)
+    ) {
+      return;
+    }
+
+    const { password_hash: unusedPasswordHash, ...result } = user;
+    void unusedPasswordHash;
+    const profile = result.scholar_profile ?? result.employee ?? {};
+
+    const validatedUser = {
+      ...result,
+      first_name: profile.first_name || '',
+      middle_name: profile.middle_name ?? null,
+      last_name: profile.last_name || '',
+      suffix: profile.suffix ?? null,
+      gender: profile.gender ?? null,
+      bio: profile.bio ?? null,
+      avatar_url: profile.avatar_url ?? null,
+      banner_url: profile.banner_url ?? null,
+    };
+
+    await this.cacheService.set(
+      jwtUserCacheKey(user.user_id),
+      validatedUser,
+      JWT_USER_CACHE_TTL_MS,
+    );
+  }
 
   private async getStoredUserSettings(
     userId: number,
@@ -110,45 +187,50 @@ export class AuthService {
       emailVerifiedAt?: Date | null;
       phoneVerifiedAt?: Date | null;
     },
+    options?: {
+      skipColumnSync?: boolean;
+    },
   ): Promise<void> {
     const tasks: Promise<unknown>[] = [];
 
-    if (typeof this.prisma.user?.update === 'function') {
-      tasks.push(
-        this.prisma.user.update({
-          where: { user_id: userId },
-          data: {
-            is_email_verified: next.emailVerified,
-            ...(timestamps?.emailVerifiedAt !== undefined
-              ? { email_verified_at: timestamps.emailVerifiedAt }
-              : {}),
-            two_factor_enabled: next.twoFactor,
-            two_factor_method: next.twoFactor ? next.twoFactorMethod : null,
-            two_factor_secret: next.twoFactorSecret ?? null,
-            email_notifs: next.emailNotifs,
-            sms_notifs: next.smsNotifs,
-            forum_digest: next.forumDigest,
-            public_profile: next.publicProfile,
-            password_changed_at: next.passwordChangedAt
-              ? new Date(next.passwordChangedAt)
-              : null,
-          },
-        }),
-      );
-    }
+    if (!options?.skipColumnSync) {
+      if (typeof this.prisma.user?.update === 'function') {
+        tasks.push(
+          this.prisma.user.update({
+            where: { user_id: userId },
+            data: {
+              is_email_verified: next.emailVerified,
+              ...(timestamps?.emailVerifiedAt !== undefined
+                ? { email_verified_at: timestamps.emailVerifiedAt }
+                : {}),
+              two_factor_enabled: next.twoFactor,
+              two_factor_method: next.twoFactor ? next.twoFactorMethod : null,
+              two_factor_secret: next.twoFactorSecret ?? null,
+              email_notifs: next.emailNotifs,
+              sms_notifs: next.smsNotifs,
+              forum_digest: next.forumDigest,
+              public_profile: next.publicProfile,
+              password_changed_at: next.passwordChangedAt
+                ? new Date(next.passwordChangedAt)
+                : null,
+            },
+          }),
+        );
+      }
 
-    if (typeof this.prisma.scholarProfile?.updateMany === 'function') {
-      tasks.push(
-        this.prisma.scholarProfile.updateMany({
-          where: { user_id: userId },
-          data: {
-            is_phone_verified: next.phoneVerified,
-            ...(timestamps?.phoneVerifiedAt !== undefined
-              ? { phone_verified_at: timestamps.phoneVerifiedAt }
-              : {}),
-          },
-        }),
-      );
+      if (typeof this.prisma.scholarProfile?.updateMany === 'function') {
+        tasks.push(
+          this.prisma.scholarProfile.updateMany({
+            where: { user_id: userId },
+            data: {
+              is_phone_verified: next.phoneVerified,
+              ...(timestamps?.phoneVerifiedAt !== undefined
+                ? { phone_verified_at: timestamps.phoneVerifiedAt }
+                : {}),
+            },
+          }),
+        );
+      }
     }
 
     if (this.prisma.auditLog) {
@@ -206,6 +288,8 @@ export class AuthService {
         },
       },
       logId,
+      undefined,
+      { skipColumnSync: true },
     );
 
     const firstName =
@@ -372,18 +456,33 @@ export class AuthService {
       );
     }
 
-    const user = await this.prisma.user.findUnique({
-      where: { user_id: payload.userId },
-      include: { scholar_profile: true, employee: true },
-    });
+    const [user, existingAudit] = await Promise.all([
+      this.prisma.user.findUnique({
+        where: { user_id: payload.userId },
+        include: {
+          scholar_profile: {
+            include: { school_grading_system: true },
+          },
+          employee: true,
+        },
+      }),
+      this.prisma.auditLog?.findFirst?.({
+        where: {
+          user_id: payload.userId,
+          action: USER_SETTINGS_AUDIT_ACTION,
+        },
+        orderBy: { created_at: 'desc' },
+      }),
+    ]);
     if (!user || !user.is_active) {
       throw new UnauthorizedException('User account is unavailable.');
     }
 
-    const { logId, settings } = await this.getStoredUserSettings(
-      user.user_id,
-      user,
-    );
+    const logId = existingAudit?.log_id;
+    const auditRecord = existingAudit?.details
+      ? parseStoredUserSettings(existingAudit.details)
+      : undefined;
+    const settings = mergeUserColumnsIntoSettings(user, auditRecord);
     const method: TwoFactorMethod =
       dto.method ??
       (settings.twoFactorMethod === 'AUTHENTICATOR_APP' &&
@@ -420,20 +519,25 @@ export class AuthService {
     const emailNewlyVerified =
       method === 'EMAIL_OTP' && !settings.emailVerified;
     const phoneNewlyVerified = method === 'SMS_OTP' && !settings.phoneVerified;
+    const now = new Date();
+    const nextEmailVerified =
+      method === 'EMAIL_OTP' ? true : settings.emailVerified;
+    const nextPhoneVerified =
+      method === 'SMS_OTP' ? true : settings.phoneVerified;
 
     const [, , tokenPayload] = await Promise.all([
       this.persistStoredUserSettings(
         user.user_id,
         {
           ...settings,
-          emailVerified: method === 'EMAIL_OTP' ? true : settings.emailVerified,
-          phoneVerified: method === 'SMS_OTP' ? true : settings.phoneVerified,
+          emailVerified: nextEmailVerified,
+          phoneVerified: nextPhoneVerified,
           pendingTwoFactor: null,
         },
         logId,
         {
-          ...(emailNewlyVerified ? { emailVerifiedAt: new Date() } : {}),
-          ...(phoneNewlyVerified ? { phoneVerifiedAt: new Date() } : {}),
+          ...(emailNewlyVerified ? { emailVerifiedAt: now } : {}),
+          ...(phoneNewlyVerified ? { phoneVerifiedAt: now } : {}),
         },
       ),
       payload.purpose === 'REGISTER'
@@ -455,6 +559,18 @@ export class AuthService {
         user.employee,
         user.created_at,
       ),
+      this.warmJwtUserCache({
+        ...user,
+        is_email_verified: nextEmailVerified,
+        ...(emailNewlyVerified ? { email_verified_at: now } : {}),
+        scholar_profile: user.scholar_profile
+          ? {
+              ...user.scholar_profile,
+              is_phone_verified: nextPhoneVerified,
+              ...(phoneNewlyVerified ? { phone_verified_at: now } : {}),
+            }
+          : user.scholar_profile,
+      }),
     ]);
 
     const trustedDeviceToken = dto.remember_device
@@ -471,17 +587,18 @@ export class AuthService {
 
   // 1. Public Scholar Signup
   async registerScholar(dto: RegisterScholarDto) {
-    const existingUser = await this.prisma.user.findUnique({
-      where: { email: dto.email },
-    });
+    const [existingUser, existingPhone] = await Promise.all([
+      this.prisma.user.findUnique({
+        where: { email: dto.email },
+      }),
+      this.prisma.scholarProfile.findFirst({
+        where: { phone_number: dto.phone_number },
+      }),
+    ]);
 
     if (existingUser) {
       throw new ConflictException('Email address is already in use.');
     }
-
-    const existingPhone = await this.prisma.scholarProfile.findFirst({
-      where: { phone_number: dto.phone_number },
-    });
 
     if (existingPhone) {
       throw new ConflictException('Phone number is already registered.');
@@ -516,31 +633,29 @@ export class AuthService {
       );
     }
 
-    await this.auditService.log(
-      user.user_id,
-      'SCHOLAR_REGISTERED',
-      `Scholar registered (User ID: ${user.user_id}, Email: ${user.email})`,
-    );
-
-    const { logId, settings } = await this.getStoredUserSettings(
-      user.user_id,
-      user,
-    );
-    const tokenPayload = await this.generateToken(
-      user.user_id,
-      user.email,
-      user.role,
-      user.scholar_profile,
-      undefined,
-      user.created_at,
-    );
-    const mfaChallenge = await this.createMfaChallengeForUser({
-      user,
-      purpose: 'REGISTER',
-      rememberSession: false,
-      settings,
-      logId,
-    });
+    const settings = mergeUserColumnsIntoSettings(user, undefined);
+    const [, tokenPayload, mfaChallenge] = await Promise.all([
+      this.auditService.log(
+        user.user_id,
+        'SCHOLAR_REGISTERED',
+        `Scholar registered (User ID: ${user.user_id}, Email: ${user.email})`,
+      ),
+      this.generateToken(
+        user.user_id,
+        user.email,
+        user.role,
+        user.scholar_profile,
+        undefined,
+        user.created_at,
+      ),
+      this.createMfaChallengeForUser({
+        user,
+        purpose: 'REGISTER',
+        rememberSession: false,
+        settings,
+        logId: undefined,
+      }),
+    ]);
 
     return {
       ...tokenPayload,
@@ -588,11 +703,14 @@ export class AuthService {
       );
     }
 
-    await this.auditService.log(
-      user.user_id,
-      'STAFF_CREATED',
-      `Staff account created (User ID: ${user.user_id}, Email: ${user.email}, Role: ${user.role})`,
-    );
+    await Promise.all([
+      this.auditService.log(
+        user.user_id,
+        'STAFF_CREATED',
+        `Staff account created (User ID: ${user.user_id}, Email: ${user.email}, Role: ${user.role})`,
+      ),
+      this.cacheService?.del?.('settings:staff_contacts'),
+    ]);
 
     this.eventsGateway.emitToAdmin('staff:created', {
       id: user.user_id,
@@ -617,7 +735,12 @@ export class AuthService {
   async login(dto: LoginDto) {
     const user = await this.prisma.user.findUnique({
       where: { email: dto.email },
-      include: { scholar_profile: true, employee: true },
+      include: {
+        scholar_profile: {
+          include: { school_grading_system: true },
+        },
+        employee: true,
+      },
     });
 
     if (!user) {
@@ -659,10 +782,11 @@ export class AuthService {
     );
 
     // Run independent login timestamp update, settings read, and JWT signing in parallel
+    const loginAt = new Date();
     const [, { logId, settings }, tokenPayload] = await Promise.all([
       this.prisma.user.update({
         where: { user_id: user.user_id },
-        data: { last_login_at: new Date() },
+        data: { last_login_at: loginAt },
       }),
       this.getStoredUserSettings(user.user_id, user),
       this.generateToken(
@@ -710,11 +834,14 @@ export class AuthService {
       };
     }
 
-    await this.auditService.log(
-      user.user_id,
-      'USER_LOGIN',
-      `User logged in (ID: ${user.user_id}, Email: ${user.email}, Role: ${user.role})`,
-    );
+    await Promise.all([
+      this.auditService.log(
+        user.user_id,
+        'USER_LOGIN',
+        `User logged in (ID: ${user.user_id}, Email: ${user.email}, Role: ${user.role})`,
+      ),
+      this.warmJwtUserCache({ ...user, last_login_at: loginAt }),
+    ]);
 
     return tokenPayload;
   }

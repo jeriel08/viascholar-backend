@@ -22,6 +22,11 @@ import { Role } from '../generated/prisma/enums.js';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { RegisterScholarDto } from './dto/register-scholar.dto.js';
+import { AppCacheService } from '../common/cache/app-cache.service.js';
+import {
+  JWT_USER_CACHE_TTL_MS,
+  jwtUserCacheKey,
+} from './strategies/jwt.strategy.js';
 
 const createPrismaMock = () => ({
   user: {
@@ -1420,5 +1425,166 @@ describe('AuthService', () => {
         expect(genderError).toBeUndefined();
       },
     );
+  });
+
+  describe('auth performance optimizations and JWT cache pre-warming', () => {
+    it('skips redundant auditLog.findFirst during registerScholar and pre-warms JWT user cache on verifyMfaChallenge and direct login', async () => {
+      const passwordHash = await bcrypt.hash('Password1!', 10);
+      let storedDetails: string | null = null;
+      const perfPrisma = {
+        user: {
+          findUnique: vi.fn(),
+          create: vi.fn(),
+          update: vi.fn(),
+        },
+        scholarProfile: {
+          findFirst: vi.fn(),
+        },
+        auditLog: {
+          findFirst: vi
+            .fn()
+            .mockImplementation(() =>
+              Promise.resolve(
+                storedDetails ? { log_id: 201, details: storedDetails } : null,
+              ),
+            ),
+          create: vi
+            .fn()
+            .mockImplementation(({ data }: { data: { details: string } }) => {
+              storedDetails = data.details;
+              return Promise.resolve({ log_id: 201, ...data });
+            }),
+          update: vi
+            .fn()
+            .mockImplementation(({ data }: { data: { details: string } }) => {
+              storedDetails = data.details;
+              return Promise.resolve({ log_id: 201, ...data });
+            }),
+        },
+      };
+      const perfCache = {
+        set: vi.fn(),
+        get: vi.fn(),
+        del: vi.fn(),
+      };
+
+      const module: TestingModule = await Test.createTestingModule({
+        providers: [
+          AuthService,
+          { provide: PrismaService, useValue: perfPrisma },
+          {
+            provide: JwtService,
+            useValue: {
+              signAsync: vi.fn().mockResolvedValue('signed-access-token'),
+            },
+          },
+          { provide: AuditService, useValue: { log: vi.fn() } },
+          {
+            provide: EventsGateway,
+            useValue: { emitToAdmin: vi.fn(), emitGlobalNotification: vi.fn() },
+          },
+          {
+            provide: MailService,
+            useValue: {
+              sendTwoFactorOtpEmail: vi
+                .fn()
+                .mockResolvedValue({ simulated: true }),
+            },
+          },
+          {
+            provide: ConfigService,
+            useValue: {
+              get: vi.fn((key: string) =>
+                key === 'JWT_SECRET' ? 'test-jwt-secret' : undefined,
+              ),
+            },
+          },
+          { provide: SmsService, useValue: { sendOtpSms: vi.fn() } },
+          { provide: AppCacheService, useValue: perfCache },
+        ],
+      }).compile();
+
+      const perfService = module.get<AuthService>(AuthService);
+
+      const newUser = makeUser({
+        user_id: 77,
+        email: 'fast@example.com',
+        password_hash: passwordHash,
+        role: Role.APPLICANT,
+        two_factor_enabled: false,
+        two_factor_method: null,
+        scholar_profile: {
+          profile_id: 770,
+          user_id: 77,
+          first_name: 'Fast',
+          middle_name: null,
+          last_name: 'Applicant',
+          suffix: null,
+          gender: 'Female',
+          phone_number: '09171234567',
+          academic_baseline_status: 'NOT_STARTED',
+          bio: null,
+          avatar_url: null,
+          banner_url: null,
+        },
+      });
+
+      perfPrisma.user.findUnique.mockResolvedValueOnce(null);
+      perfPrisma.scholarProfile.findFirst.mockResolvedValueOnce(null);
+      perfPrisma.user.create.mockResolvedValueOnce(newUser);
+
+      const regRes = (await perfService.registerScholar(
+        makeRegisterDto({
+          email: 'fast@example.com',
+          gender: 'Female',
+        }),
+      )) as Record<string, unknown>;
+
+      expect(perfPrisma.auditLog.findFirst).not.toHaveBeenCalled();
+
+      const otpCode = (
+        JSON.parse(storedDetails || '{}') as {
+          pendingTwoFactor?: { code?: string };
+        }
+      ).pendingTwoFactor?.code;
+      expect(otpCode).toMatch(/^\d{6}$/);
+
+      perfPrisma.user.findUnique.mockResolvedValueOnce(newUser);
+      await perfService.verifyMfaChallenge({
+        mfa_token: String(regRes.mfa_token),
+        code: String(otpCode),
+      });
+
+      expect(perfCache.set).toHaveBeenCalledWith(
+        jwtUserCacheKey(77),
+        expect.objectContaining({
+          user_id: 77,
+          is_email_verified: true,
+          first_name: 'Fast',
+          last_name: 'Applicant',
+          gender: 'Female',
+        }),
+        JWT_USER_CACHE_TTL_MS,
+      );
+
+      perfCache.set.mockClear();
+      perfPrisma.user.findUnique.mockResolvedValueOnce(newUser);
+      perfPrisma.user.update.mockResolvedValueOnce(newUser);
+
+      await perfService.login({
+        email: 'fast@example.com',
+        password: 'Password1!',
+      });
+
+      expect(perfCache.set).toHaveBeenCalledWith(
+        jwtUserCacheKey(77),
+        expect.objectContaining({
+          user_id: 77,
+          first_name: 'Fast',
+          last_name: 'Applicant',
+        }),
+        JWT_USER_CACHE_TTL_MS,
+      );
+    });
   });
 });
