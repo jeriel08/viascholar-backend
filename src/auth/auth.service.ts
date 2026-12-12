@@ -502,7 +502,7 @@ export class AuthService {
               : {}),
             last_name: dto.last_name,
             ...(dto.suffix?.trim() ? { suffix: dto.suffix.trim() } : {}),
-            ...(dto.gender?.trim() ? { gender: dto.gender.trim() } : {}),
+            gender: dto.gender.trim(),
             phone_number: dto.phone_number,
           },
         },

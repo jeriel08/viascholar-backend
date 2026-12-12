@@ -19,6 +19,9 @@ import { AuditService } from '../audit/audit.service.js';
 import { EventsGateway } from '../events/events.gateway.js';
 import { MailService } from '../mail/mail.service.js';
 import { Role } from '../generated/prisma/enums.js';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
+import { RegisterScholarDto } from './dto/register-scholar.dto.js';
 
 const createPrismaMock = () => ({
   user: {
@@ -95,6 +98,7 @@ const makeRegisterDto = (overrides: Record<string, unknown> = {}) => ({
   password: 'Password123!',
   first_name: 'Juan',
   last_name: 'Dela Cruz',
+  gender: 'Male',
   phone_number: '09171234567',
   ...overrides,
 });
@@ -188,6 +192,7 @@ describe('AuthService', () => {
           profile_id: 70,
           first_name: dto.first_name,
           last_name: dto.last_name,
+          gender: dto.gender,
           bio: null,
           avatar_url: null,
           banner_url: null,
@@ -208,6 +213,7 @@ describe('AuthService', () => {
             create: {
               first_name: string;
               last_name: string;
+              gender: string;
               phone_number: string;
             };
           };
@@ -223,6 +229,7 @@ describe('AuthService', () => {
       expect(createArgs.data.scholar_profile.create).toEqual({
         first_name: dto.first_name,
         last_name: dto.last_name,
+        gender: dto.gender,
         phone_number: dto.phone_number,
       });
 
@@ -245,6 +252,7 @@ describe('AuthService', () => {
         role: Role.APPLICANT,
         first_name: dto.first_name,
         last_name: dto.last_name,
+        gender: dto.gender,
       });
     });
 
@@ -1378,5 +1386,39 @@ describe('AuthService', () => {
       expect(result.mfa_required).toBeUndefined();
       expect(result.access_token).toBe('direct-login-token');
     });
+  });
+
+  describe('RegisterScholarDto validation', () => {
+    it.each([undefined, '', 'Other'])(
+      'rejects invalid or missing gender (%s)',
+      async (invalidGender) => {
+        const payload: Record<string, unknown> = makeRegisterDto();
+        if (invalidGender === undefined) {
+          delete payload.gender;
+        } else {
+          payload.gender = invalidGender;
+        }
+
+        const dto = plainToInstance(RegisterScholarDto, payload);
+        const errors = await validate(dto);
+        const genderError = errors.find((e) => e.property === 'gender');
+
+        expect(genderError).toBeDefined();
+      },
+    );
+
+    it.each(['Male', 'Female', 'Prefer not to say'])(
+      'accepts allowed gender (%s)',
+      async (validGender) => {
+        const dto = plainToInstance(
+          RegisterScholarDto,
+          makeRegisterDto({ gender: validGender }),
+        );
+        const errors = await validate(dto);
+        const genderError = errors.find((e) => e.property === 'gender');
+
+        expect(genderError).toBeUndefined();
+      },
+    );
   });
 });

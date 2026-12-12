@@ -70,6 +70,7 @@ describe('AuthController', () => {
       password: 'Password123!',
       first_name: 'New',
       last_name: 'Scholar',
+      gender: 'Male',
       phone_number: '09171234567',
     };
     authService.registerScholar.mockResolvedValue({ access_token: 'token' });

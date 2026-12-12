@@ -1,6 +1,7 @@
 import { ApiProperty } from '@nestjs/swagger';
 import {
   IsEmail,
+  IsIn,
   IsNotEmpty,
   Matches,
   MaxLength,
@@ -8,6 +9,8 @@ import {
   IsString,
   MinLength,
 } from 'class-validator';
+
+export const ALLOWED_GENDERS = ['Male', 'Female', 'Prefer not to say'] as const;
 
 export class RegisterScholarDto {
   @ApiProperty({ description: 'The email address of the scholar' })
@@ -59,12 +62,16 @@ export class RegisterScholarDto {
 
   @ApiProperty({
     description: 'The gender of the scholar',
-    required: false,
+    enum: ALLOWED_GENDERS,
+    example: 'Female',
   })
   @IsString()
-  @IsOptional()
+  @IsNotEmpty({ message: 'Gender is required.' })
+  @IsIn(ALLOWED_GENDERS, {
+    message: 'Gender must be Male, Female, or Prefer not to say.',
+  })
   @MaxLength(30)
-  gender?: string;
+  gender: string;
 
   @ApiProperty({
     description: 'The contact mobile phone number of the scholar',
