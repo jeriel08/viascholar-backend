@@ -433,6 +433,15 @@ export class ApplicationsService {
           include: {
             reviewed_by_employee: true,
             scholar_profile: true,
+            meeting: {
+              select: {
+                meeting_id: true,
+                status: true,
+                scheduled_at: true,
+                duration_minutes: true,
+                notes: true,
+              },
+            },
           },
         },
       },
@@ -494,6 +503,15 @@ export class ApplicationsService {
           },
         },
         reviewed_by_employee: true,
+        meeting: {
+          select: {
+            meeting_id: true,
+            status: true,
+            scheduled_at: true,
+            duration_minutes: true,
+            notes: true,
+          },
+        },
       },
     });
 

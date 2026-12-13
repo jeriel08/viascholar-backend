@@ -13,6 +13,7 @@ import type { ScheduleInterviewDto } from './dto/schedule-interview.dto.js';
 import type { RequestRescheduleDto } from './dto/request-reschedule.dto.js';
 import type { RescheduleInterviewDto } from './dto/reschedule-interview.dto.js';
 import type { CancelInterviewDto } from './dto/cancel-interview.dto.js';
+import type { DeclareInterviewOutcomeDto } from './dto/declare-interview-outcome.dto.js';
 import type { UpdateApplicationStageDto } from './dto/update-stage.dto.js';
 
 const makeRequest = (userId = 7, role = 'SCHOLAR') => ({
@@ -37,6 +38,8 @@ describe('ApplicationsController', () => {
     requestReschedule: vi.fn(),
     rescheduleInterview: vi.fn(),
     cancelInterview: vi.fn(),
+    completeInterview: vi.fn(),
+    markInterviewNoShow: vi.fn(),
   });
   const createStageServiceMock = () => ({
     updateStage: vi.fn(),
@@ -152,6 +155,30 @@ describe('ApplicationsController', () => {
     expect(interviewsService.cancelInterview).toHaveBeenCalledWith(2, 42, dto);
   });
 
+  it('delegates completeInterview with staff user, id, and DTO', async () => {
+    const request = makeRequest(2, 'COORDINATOR');
+    const dto = { notes: 'Done' } as DeclareInterviewOutcomeDto;
+    await controller.completeInterview(request, 42, dto);
+
+    expect(interviewsService.completeInterview).toHaveBeenCalledWith(
+      2,
+      42,
+      dto,
+    );
+  });
+
+  it('delegates markInterviewNoShow with staff user, id, and DTO', async () => {
+    const request = makeRequest(2, 'COORDINATOR');
+    const dto = { reason: 'No show' } as DeclareInterviewOutcomeDto;
+    await controller.markInterviewNoShow(request, 42, dto);
+
+    expect(interviewsService.markInterviewNoShow).toHaveBeenCalledWith(
+      2,
+      42,
+      dto,
+    );
+  });
+
   it('delegates updateStage with staff user, id, DTO, and caller role', async () => {
     const request = makeRequest(2, 'COORDINATOR');
     const dto = {
@@ -200,6 +227,8 @@ describe('ApplicationsController', () => {
         'scheduleInterview',
         'rescheduleInterview',
         'cancelInterview',
+        'completeInterview',
+        'markInterviewNoShow',
         'updateStage',
       ]) {
         expect(rolesFor(handlerFor(name))).toEqual([

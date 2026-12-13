@@ -15,6 +15,7 @@ import {
   buildInterviewRescheduleRequestedStaffHtml,
   buildInterviewRescheduledHtml,
   buildInterviewCancelledHtml,
+  buildInterviewNoShowHtml,
 } from './templates/interview.templates.js';
 import {
   buildContractReadyToSignHtml,
@@ -372,6 +373,27 @@ export class MailService {
     await this.sendStudentSmsByEmail(
       studentEmail,
       `[ViaScholar] Hi ${data.studentName}, your scheduled scholarship interview has been cancelled.${data.reason ? ` Reason: ${data.reason}` : ''}`,
+    );
+  }
+
+  // 5c. Interview No-Show (Student)
+  async sendInterviewNoShow(
+    studentEmail: string,
+    data: {
+      studentName: string;
+      scheduledAt?: Date;
+      reason?: string;
+    },
+  ) {
+    const html = buildInterviewNoShowHtml(data, this.frontendUrl);
+    await this.sendEmail(
+      studentEmail,
+      'Interview Missed (No-Show): ViaScholar Scholarship Program',
+      html,
+    );
+    await this.sendStudentSmsByEmail(
+      studentEmail,
+      `[ViaScholar] Hi ${data.studentName}, your scheduled scholarship interview was marked as a no-show and the meeting link has been closed.`,
     );
   }
 

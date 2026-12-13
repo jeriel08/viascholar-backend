@@ -35,6 +35,8 @@ const createPrismaMock = () => ({
   },
   meeting: {
     upsert: vi.fn(),
+    findMany: vi.fn(),
+    update: vi.fn(),
   },
   $transaction: vi.fn(),
 });
@@ -44,12 +46,15 @@ const createCalendarMock = () => ({
   createInterviewEvent: vi.fn(),
   updateInterviewEvent: vi.fn(),
   deleteInterviewEvent: vi.fn(),
+  closeMeetSpace: vi.fn(),
+  hasMeetConferenceActivity: vi.fn(),
 });
 const createMailMock = () => ({
   sendInterviewScheduled: vi.fn(),
   sendInterviewRescheduleRequestedStaff: vi.fn(),
   sendInterviewRescheduled: vi.fn(),
   sendInterviewCancelled: vi.fn(),
+  sendInterviewNoShow: vi.fn(),
   getStaffEmails: vi.fn().mockResolvedValue([]),
 });
 const createEventsMock = () => ({
@@ -146,6 +151,8 @@ describe('ApplicationInterviewsService', () => {
       stage: 'Interview Scheduled',
     });
     prisma.meeting.upsert.mockResolvedValue({ meeting_id: 1 });
+    prisma.meeting.findMany.mockResolvedValue([]);
+    prisma.meeting.update.mockResolvedValue({ meeting_id: 1 });
     prisma.$transaction.mockImplementation(
       async (promises: Promise<unknown>[]) => Promise.all(promises),
     );
@@ -158,6 +165,8 @@ describe('ApplicationInterviewsService', () => {
       meetingUrl: 'https://meet.google.com/updated',
     });
     calendar.deleteInterviewEvent.mockResolvedValue(undefined);
+    calendar.closeMeetSpace.mockResolvedValue(true);
+    calendar.hasMeetConferenceActivity.mockResolvedValue(false);
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -530,6 +539,277 @@ describe('ApplicationInterviewsService', () => {
       await service.cancelInterview(2, 42, cancelDto);
 
       expect(calendar.deleteInterviewEvent).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('completeInterview', () => {
+    it('closes the Meet room, clears the join link, marks meeting COMPLETED, and notifies staff/student', async () => {
+      prisma.application.findUnique.mockResolvedValue(
+        makeApplication({
+          meeting: { meeting_id: 1, status: 'SCHEDULED', notes: null },
+        }),
+      );
+
+      await service.completeInterview(2, 42, { notes: 'Strong candidate' });
+
+      expect(calendar.closeMeetSpace).toHaveBeenCalledWith(
+        'https://meet.google.com/abc-defg-hij',
+      );
+      expect(prisma.application.update).toHaveBeenCalledWith({
+        where: { application_id: 42 },
+        data: objectMatching({
+          stage: 'Interview Completed',
+          interview_meeting_link: null,
+          provider_notes: 'Strong candidate',
+        }),
+      });
+      expect(prisma.meeting.upsert).toHaveBeenCalledWith(
+        objectMatching({
+          update: { status: 'COMPLETED', notes: 'Strong candidate' },
+        }),
+      );
+      expect(audit.log).toHaveBeenCalledWith(
+        2,
+        'INTERVIEW_COMPLETED',
+        expect.stringContaining('Strong candidate'),
+      );
+      expect(events.emitToStaff).toHaveBeenCalledWith(
+        'interview:completed',
+        objectMatching({ applicationId: 42 }),
+      );
+    });
+
+    it('allows overriding an existing NO_SHOW meeting to COMPLETED', async () => {
+      prisma.application.findUnique.mockResolvedValue(
+        makeApplication({
+          interview_meeting_link: null,
+          meeting: {
+            meeting_id: 1,
+            status: 'NO_SHOW',
+            meeting_link: 'https://meet.google.com/abc-defg-hij',
+            notes: 'Auto-flagged',
+          },
+        }),
+      );
+
+      await service.completeInterview(2, 42, { notes: 'Confirmed attended' });
+
+      expect(prisma.meeting.upsert).toHaveBeenCalledWith(
+        objectMatching({
+          update: { status: 'COMPLETED', notes: 'Confirmed attended' },
+        }),
+      );
+    });
+
+    it('clears stale auto no-show notes and reschedule_reason when overriding NO_SHOW without custom notes', async () => {
+      prisma.application.findUnique.mockResolvedValue(
+        makeApplication({
+          interview_meeting_link: null,
+          reschedule_reason: 'Auto-flagged no-show',
+          meeting: {
+            meeting_id: 1,
+            status: 'NO_SHOW',
+            meeting_link: 'https://meet.google.com/abc-defg-hij',
+            notes: 'Automatically flagged as no-show',
+          },
+        }),
+      );
+
+      await service.completeInterview(2, 42, {});
+
+      expect(prisma.application.update).toHaveBeenCalledWith({
+        where: { application_id: 42 },
+        data: objectMatching({
+          stage: 'Interview Completed',
+          reschedule_reason: null,
+        }),
+      });
+      expect(prisma.meeting.upsert).toHaveBeenCalledWith(
+        objectMatching({
+          update: { status: 'COMPLETED', notes: null },
+        }),
+      );
+    });
+  });
+
+  describe('markInterviewNoShow', () => {
+    it('closes the Meet room, marks meeting NO_SHOW, emails student, and clears link', async () => {
+      prisma.application.findUnique.mockResolvedValue(
+        makeApplication({
+          meeting: { meeting_id: 1, status: 'SCHEDULED' },
+        }),
+      );
+
+      await service.markInterviewNoShow(2, 42, {
+        reason: 'Did not join call',
+      });
+
+      expect(calendar.closeMeetSpace).toHaveBeenCalledWith(
+        'https://meet.google.com/abc-defg-hij',
+      );
+      expect(prisma.application.update).toHaveBeenCalledWith({
+        where: { application_id: 42 },
+        data: objectMatching({
+          status: 'UNDER_REVIEW',
+          stage: 'Interview No-Show',
+          interview_meeting_link: null,
+          reschedule_reason: 'Did not join call',
+        }),
+      });
+      expect(prisma.meeting.upsert).toHaveBeenCalledWith(
+        objectMatching({
+          update: { status: 'NO_SHOW', notes: 'Did not join call' },
+        }),
+      );
+      expect(mail.sendInterviewNoShow).toHaveBeenCalledWith(
+        'juan@example.com',
+        objectMatching({
+          studentName: 'Juan Dela Cruz',
+          reason: 'Did not join call',
+        }),
+      );
+      expect(events.emitToStaff).toHaveBeenCalledWith(
+        'interview:no_show',
+        objectMatching({ applicationId: 42 }),
+      );
+    });
+  });
+
+  describe('rescheduleInterview after NO_SHOW', () => {
+    it('closes/deletes old session and provisions a fresh OPEN Meet room when rescheduling a NO_SHOW', async () => {
+      prisma.application.findUnique.mockResolvedValue(
+        makeApplication({
+          interview_meeting_link: null,
+          interview_calendar_event_id: 'old-event-1',
+          meeting: {
+            meeting_id: 1,
+            status: 'NO_SHOW',
+            meeting_link: 'https://meet.google.com/old-room-abc',
+          },
+        }),
+      );
+
+      await service.rescheduleInterview(2, 42, rescheduleInterviewDto);
+
+      expect(calendar.closeMeetSpace).toHaveBeenCalledWith(
+        'https://meet.google.com/old-room-abc',
+      );
+      expect(calendar.deleteInterviewEvent).toHaveBeenCalledWith('old-event-1');
+      expect(calendar.createInterviewEvent).toHaveBeenCalled();
+      expect(prisma.application.update).toHaveBeenCalledWith({
+        where: { application_id: 42 },
+        data: objectMatching({
+          stage: 'Interview Rescheduled',
+          interview_meeting_link: 'https://meet.google.com/confirmed',
+          interview_calendar_event_id: 'event-abc',
+        }),
+      });
+    });
+  });
+
+  describe('processOverdueInterviews', () => {
+    it('skips meetings still inside the 15-minute grace window', async () => {
+      const start = new Date('2026-08-15T10:00:00.000Z');
+      prisma.meeting.findMany.mockResolvedValue([
+        {
+          meeting_id: 9,
+          application_id: 42,
+          scheduled_at: start,
+          duration_minutes: 45,
+          meeting_link: 'https://meet.google.com/abc-defg-hij',
+          application: makeApplication({ interview_at: start }),
+        },
+      ]);
+
+      // 10:55 UTC is inside 10:45 + 15m (11:00 UTC)
+      const result = await service.processOverdueInterviews(
+        new Date('2026-08-15T10:55:00.000Z'),
+        15,
+      );
+
+      expect(result).toEqual({ evaluated: 1, flagged: 0 });
+      expect(calendar.closeMeetSpace).not.toHaveBeenCalled();
+      expect(prisma.meeting.update).not.toHaveBeenCalled();
+    });
+
+    it('auto-flags overdue meetings without room entry as NO_SHOW and locks the room', async () => {
+      const start = new Date('2026-08-15T10:00:00.000Z');
+      prisma.meeting.findMany.mockResolvedValue([
+        {
+          meeting_id: 9,
+          application_id: 42,
+          scheduled_at: start,
+          duration_minutes: 45,
+          meeting_link: 'https://meet.google.com/abc-defg-hij',
+          application: makeApplication({ interview_at: start }),
+        },
+      ]);
+      calendar.hasMeetConferenceActivity.mockResolvedValue(false);
+
+      const result = await service.processOverdueInterviews(
+        new Date('2026-08-15T11:01:00.000Z'),
+        15,
+      );
+
+      expect(result).toEqual({ evaluated: 1, flagged: 1 });
+      expect(calendar.hasMeetConferenceActivity).toHaveBeenCalledWith(
+        'https://meet.google.com/abc-defg-hij',
+      );
+      expect(calendar.closeMeetSpace).toHaveBeenCalledWith(
+        'https://meet.google.com/abc-defg-hij',
+      );
+      expect(prisma.meeting.update).toHaveBeenCalledWith({
+        where: { meeting_id: 9 },
+        data: {
+          status: 'NO_SHOW',
+          notes: expect.stringContaining('nobody entered the Google Meet room'),
+        },
+      });
+      expect(prisma.application.update).toHaveBeenCalledWith({
+        where: { application_id: 42 },
+        data: objectMatching({
+          stage: 'Interview No-Show',
+          interview_meeting_link: null,
+        }),
+      });
+      expect(audit.log).toHaveBeenCalledWith(
+        null,
+        'INTERVIEW_AUTO_NO_SHOW',
+        expect.any(String),
+      );
+      expect(mail.sendInterviewNoShow).toHaveBeenCalledWith(
+        'juan@example.com',
+        objectMatching({ studentName: 'Juan Dela Cruz' }),
+      );
+    });
+
+    it('still auto-flags past grace when room activity was detected without declaration, noting staff can override', async () => {
+      const start = new Date('2026-08-15T10:00:00.000Z');
+      prisma.meeting.findMany.mockResolvedValue([
+        {
+          meeting_id: 10,
+          application_id: 42,
+          scheduled_at: start,
+          duration_minutes: 30,
+          meeting_link: 'https://meet.google.com/abc-defg-hij',
+          application: makeApplication({ interview_at: start }),
+        },
+      ]);
+      calendar.hasMeetConferenceActivity.mockResolvedValue(true);
+
+      const result = await service.processOverdueInterviews(
+        new Date('2026-08-15T10:46:00.000Z'),
+        15,
+      );
+
+      expect(result).toEqual({ evaluated: 1, flagged: 1 });
+      expect(prisma.meeting.update).toHaveBeenCalledWith({
+        where: { meeting_id: 10 },
+        data: {
+          status: 'NO_SHOW',
+          notes: expect.stringContaining('override to Completed'),
+        },
+      });
     });
   });
 });

@@ -9,10 +9,24 @@ import { ConfigService } from '@nestjs/config';
 const objectMatching = (shape: Record<string, unknown>) =>
   expect.objectContaining(shape) as Record<string, unknown>;
 
-const { mockInsert, mockPatch, mockDelete } = vi.hoisted(() => ({
+const {
+  mockInsert,
+  mockPatch,
+  mockDelete,
+  mockMeetCreate,
+  mockMeetGet,
+  mockMeetEndActiveConference,
+  mockMeetPatch,
+  mockConferenceRecordsList,
+} = vi.hoisted(() => ({
   mockInsert: vi.fn(),
   mockPatch: vi.fn(),
   mockDelete: vi.fn(),
+  mockMeetCreate: vi.fn(),
+  mockMeetGet: vi.fn(),
+  mockMeetEndActiveConference: vi.fn(),
+  mockMeetPatch: vi.fn(),
+  mockConferenceRecordsList: vi.fn(),
 }));
 
 vi.mock('googleapis', () => ({
@@ -27,6 +41,17 @@ vi.mock('googleapis', () => ({
         insert: mockInsert,
         patch: mockPatch,
         delete: mockDelete,
+      },
+    }),
+    meet: () => ({
+      spaces: {
+        create: mockMeetCreate,
+        get: mockMeetGet,
+        endActiveConference: mockMeetEndActiveConference,
+        patch: mockMeetPatch,
+      },
+      conferenceRecords: {
+        list: mockConferenceRecordsList,
       },
     }),
   },
@@ -71,6 +96,17 @@ describe('GoogleCalendarService', () => {
     mockInsert.mockReset();
     mockPatch.mockReset();
     mockDelete.mockReset();
+    mockMeetCreate.mockReset();
+    mockMeetGet.mockReset();
+    mockMeetEndActiveConference.mockReset();
+    mockMeetPatch.mockReset();
+    mockConferenceRecordsList.mockReset();
+
+    mockMeetCreate.mockRejectedValue(new Error('Meet API not enabled'));
+    mockMeetGet.mockResolvedValue({ data: { name: 'spaces/space-id-123' } });
+    mockMeetEndActiveConference.mockResolvedValue({ data: {} });
+    mockMeetPatch.mockResolvedValue({ data: {} });
+    mockConferenceRecordsList.mockResolvedValue({ data: { conferenceRecords: [] } });
 
     mockInsert.mockResolvedValue({
       data: {
@@ -299,6 +335,94 @@ describe('GoogleCalendarService', () => {
         ),
       );
     });
+
+    it('creates an OPEN Google Meet space and attaches it to the Calendar event when Meet API v2 succeeds', async () => {
+      mockMeetCreate.mockResolvedValue({
+        data: {
+          meetingUri: 'https://meet.google.com/open-room-xyz',
+        },
+      });
+      mockInsert.mockResolvedValue({
+        data: {
+          id: 'event-open-123',
+        },
+      });
+      const service = await buildService(createConfigMock());
+
+      const result = await service.createInterviewEvent({
+        title: 'Scholarship Interview',
+        description: 'Panel interview session',
+        startTime: new Date('2026-09-01T10:00:00.000Z'),
+        attendeeEmails: ['student@example.com'],
+      });
+
+      expect(mockMeetCreate).toHaveBeenCalledWith({
+        requestBody: {
+          config: {
+            accessType: 'OPEN',
+          },
+        },
+      });
+      expect(mockInsert).toHaveBeenCalledWith({
+        calendarId: 'primary-calendar',
+        sendUpdates: 'all',
+        requestBody: expect.objectContaining({
+          summary: 'Scholarship Interview',
+          location: 'https://meet.google.com/open-room-xyz',
+          description:
+            'Panel interview session\n\nGoogle Meet Link: https://meet.google.com/open-room-xyz',
+        }),
+      });
+      const insertArg = mockInsert.mock.calls[0][0];
+      expect(insertArg.conferenceDataVersion).toBeUndefined();
+      expect(insertArg.requestBody.conferenceData).toBeUndefined();
+      expect(result).toEqual({
+        meetingUrl: 'https://meet.google.com/open-room-xyz',
+        eventId: 'event-open-123',
+      });
+    });
+
+    it('falls back cleanly to Calendar hangoutsMeet when Meet API v2 throws a non-auth error', async () => {
+      mockMeetCreate.mockRejectedValue(
+        new Error('403 PERMISSION_DENIED: Meet API requires Workspace'),
+      );
+      const service = await buildService(createConfigMock());
+
+      const result = await service.createInterviewEvent({
+        title: 'Fallback Interview',
+        startTime: new Date('2026-09-01T10:00:00.000Z'),
+        attendeeEmails: ['student@example.com'],
+      });
+
+      expect(mockMeetCreate).toHaveBeenCalledTimes(1);
+      expect(mockInsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          conferenceDataVersion: 1,
+        }),
+      );
+      expect(result).toEqual({
+        meetingUrl: 'https://meet.google.com/abc-defg-hij',
+        eventId: 'event-123',
+      });
+    });
+
+    it('propagates invalid_grant from Meet API v2 immediately without calling Calendar insert', async () => {
+      mockMeetCreate.mockRejectedValue(new Error('invalid_grant'));
+      const service = await buildService(createConfigMock());
+
+      await expect(
+        service.createInterviewEvent({
+          title: 'Expired Token Interview',
+          startTime: new Date('2026-09-01T10:00:00.000Z'),
+          attendeeEmails: ['student@example.com'],
+        }),
+      ).rejects.toThrow(
+        new ServiceUnavailableException(
+          'Google Calendar authorization has expired (invalid_grant). Please generate a new GOOGLE_REFRESH_TOKEN, or paste a manual Google Meet link.',
+        ),
+      );
+      expect(mockInsert).not.toHaveBeenCalled();
+    });
   });
 
   describe('updateInterviewEvent', () => {
@@ -404,6 +528,142 @@ describe('GoogleCalendarService', () => {
       await service.deleteInterviewEvent('event-123');
 
       expect(mockDelete).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('closeMeetSpace', () => {
+    it('ends any active conference and restricts access on a valid Meet URL', async () => {
+      const service = await buildService(createConfigMock());
+
+      const closed = await service.closeMeetSpace(
+        'https://meet.google.com/abc-defg-hij',
+      );
+
+      expect(closed).toBe(true);
+      expect(mockMeetGet).toHaveBeenCalledWith({ name: 'spaces/abc-defg-hij' });
+      expect(mockMeetEndActiveConference).toHaveBeenCalledWith({
+        name: 'spaces/space-id-123',
+        requestBody: {},
+      });
+      expect(mockMeetPatch).toHaveBeenCalledWith({
+        name: 'spaces/space-id-123',
+        updateMask: 'config.accessType',
+        requestBody: {
+          config: {
+            accessType: 'RESTRICTED',
+          },
+        },
+      });
+    });
+
+    it('still locks the space to RESTRICTED if endActiveConference throws when no call is active', async () => {
+      mockMeetEndActiveConference.mockRejectedValue(
+        new Error('No active conference'),
+      );
+      const service = await buildService(createConfigMock());
+
+      const closed = await service.closeMeetSpace(
+        'https://meet.google.com/abc-defg-hij',
+      );
+
+      expect(closed).toBe(true);
+      expect(mockMeetPatch).toHaveBeenCalledWith({
+        name: 'spaces/space-id-123',
+        updateMask: 'config.accessType',
+        requestBody: {
+          config: {
+            accessType: 'RESTRICTED',
+          },
+        },
+      });
+    });
+
+    it('falls back to TRUSTED when RESTRICTED is unavailable for consumer accounts', async () => {
+      mockMeetPatch
+        .mockRejectedValueOnce(
+          new Error('This feature is not available to this user.'),
+        )
+        .mockResolvedValueOnce({ data: {} });
+      const service = await buildService(createConfigMock());
+
+      const closed = await service.closeMeetSpace(
+        'https://meet.google.com/abc-defg-hij',
+      );
+
+      expect(closed).toBe(true);
+      expect(mockMeetPatch).toHaveBeenNthCalledWith(1, {
+        name: 'spaces/space-id-123',
+        updateMask: 'config.accessType',
+        requestBody: {
+          config: {
+            accessType: 'RESTRICTED',
+          },
+        },
+      });
+      expect(mockMeetPatch).toHaveBeenNthCalledWith(2, {
+        name: 'spaces/space-id-123',
+        updateMask: 'config.accessType',
+        requestBody: {
+          config: {
+            accessType: 'TRUSTED',
+          },
+        },
+      });
+    });
+
+    it('returns false for non-Meet URLs without calling Meet API', async () => {
+      const service = await buildService(createConfigMock());
+
+      const closed = await service.closeMeetSpace('https://example.com/room');
+
+      expect(closed).toBe(false);
+      expect(mockMeetGet).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('hasMeetConferenceActivity', () => {
+    it('returns true when conference records exist for the meeting code', async () => {
+      mockConferenceRecordsList.mockResolvedValue({
+        data: { conferenceRecords: [{ name: 'conferenceRecords/rec-1' }] },
+      });
+      const service = await buildService(createConfigMock());
+
+      const active = await service.hasMeetConferenceActivity(
+        'https://meet.google.com/abc-defg-hij',
+      );
+
+      expect(active).toBe(true);
+      expect(mockConferenceRecordsList).toHaveBeenCalledWith({
+        filter: 'space.meeting_code = "abc-defg-hij"',
+        pageSize: 1,
+      });
+    });
+
+    it('returns false when no conference records exist', async () => {
+      mockConferenceRecordsList.mockResolvedValue({
+        data: { conferenceRecords: [] },
+      });
+      const service = await buildService(createConfigMock());
+
+      const active = await service.hasMeetConferenceActivity(
+        'https://meet.google.com/abc-defg-hij',
+      );
+
+      expect(active).toBe(false);
+    });
+
+    it('returns null on API error or non-Meet URL', async () => {
+      mockConferenceRecordsList.mockRejectedValue(new Error('API error'));
+      const service = await buildService(createConfigMock());
+
+      await expect(
+        service.hasMeetConferenceActivity(
+          'https://meet.google.com/abc-defg-hij',
+        ),
+      ).resolves.toBeNull();
+      await expect(
+        service.hasMeetConferenceActivity('https://example.com/room'),
+      ).resolves.toBeNull();
     });
   });
 });

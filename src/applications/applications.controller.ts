@@ -25,6 +25,7 @@ import { ScheduleInterviewDto } from './dto/schedule-interview.dto.js';
 import { RequestRescheduleDto } from './dto/request-reschedule.dto.js';
 import { RescheduleInterviewDto } from './dto/reschedule-interview.dto.js';
 import { CancelInterviewDto } from './dto/cancel-interview.dto.js';
+import { DeclareInterviewOutcomeDto } from './dto/declare-interview-outcome.dto.js';
 
 interface AuthenticatedRequest {
   user: {
@@ -151,6 +152,38 @@ export class ApplicationsController {
     @Body() dto: CancelInterviewDto,
   ) {
     return this.interviewsService.cancelInterview(req.user.user_id, id, dto);
+  }
+
+  @Post(':id/complete-interview')
+  @Roles(Role.ADMIN, Role.GRANTOR, Role.COORDINATOR)
+  @ApiOperation({
+    summary:
+      'Declare an interview as completed and close/lock the Google Meet space (Staff only)',
+  })
+  completeInterview(
+    @Request() req: AuthenticatedRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: DeclareInterviewOutcomeDto,
+  ) {
+    return this.interviewsService.completeInterview(req.user.user_id, id, dto);
+  }
+
+  @Post(':id/no-show-interview')
+  @Roles(Role.ADMIN, Role.GRANTOR, Role.COORDINATOR)
+  @ApiOperation({
+    summary:
+      'Declare an interview as a no-show and close/lock the Google Meet space (Staff only)',
+  })
+  markInterviewNoShow(
+    @Request() req: AuthenticatedRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: DeclareInterviewOutcomeDto,
+  ) {
+    return this.interviewsService.markInterviewNoShow(
+      req.user.user_id,
+      id,
+      dto,
+    );
   }
 
   @Patch(':id/stage')

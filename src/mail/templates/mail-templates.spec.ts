@@ -172,6 +172,8 @@ describe('interview templates', () => {
     expect(html).toContain('Google Meet');
     expect(html).toContain('Arrive early');
     expect(html).toContain('https://meet.google.com/abc');
+    expect(html).toContain('6:00 PM');
+    expect(html).toContain('PHT / UTC+8');
   });
 
   it('builds the scheduled interview email with fallback CTA without a link', () => {

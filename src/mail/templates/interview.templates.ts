@@ -1,5 +1,14 @@
 import { renderBaseEmail } from './base.template.js';
 
+function formatManilaDateTime(date: Date): string {
+  const formatted = date.toLocaleString('en-US', {
+    dateStyle: 'full',
+    timeStyle: 'short',
+    timeZone: 'Asia/Manila',
+  });
+  return `${formatted} (PHT / UTC+8)`;
+}
+
 export function buildInterviewScheduledHtml(
   data: {
     studentName: string;
@@ -9,10 +18,7 @@ export function buildInterviewScheduledHtml(
   },
   frontendUrl: string,
 ): string {
-  const formattedDate = data.interviewAt.toLocaleString('en-US', {
-    dateStyle: 'full',
-    timeStyle: 'short',
-  });
+  const formattedDate = formatManilaDateTime(data.interviewAt);
 
   return renderBaseEmail({
     title: 'Interview Scheduled',
@@ -85,10 +91,9 @@ export function buildInterviewCancelledHtml(
   },
   frontendUrl: string,
 ): string {
-  const formattedDate = data.scheduledAt?.toLocaleString('en-US', {
-    dateStyle: 'full',
-    timeStyle: 'short',
-  });
+  const formattedDate = data.scheduledAt
+    ? formatManilaDateTime(data.scheduledAt)
+    : undefined;
 
   return renderBaseEmail({
     title: 'Interview Cancelled',
@@ -126,10 +131,7 @@ export function buildInterviewRescheduledHtml(
   },
   frontendUrl: string,
 ): string {
-  const formattedDate = data.newInterviewAt.toLocaleString('en-US', {
-    dateStyle: 'full',
-    timeStyle: 'short',
-  });
+  const formattedDate = formatManilaDateTime(data.newInterviewAt);
 
   return renderBaseEmail({
     title: 'Interview Rescheduled',
@@ -160,5 +162,44 @@ export function buildInterviewRescheduledHtml(
           text: 'View Updated Schedule',
           url: `${frontendUrl}/applicant/status`,
         },
+  });
+}
+
+export function buildInterviewNoShowHtml(
+  data: {
+    studentName: string;
+    scheduledAt?: Date;
+    reason?: string;
+  },
+  frontendUrl: string,
+): string {
+  const formattedDate = data.scheduledAt
+    ? formatManilaDateTime(data.scheduledAt)
+    : undefined;
+
+  return renderBaseEmail({
+    title: 'Interview Missed (No-Show)',
+    badge: { text: 'Missed Interview', variant: 'danger' },
+    greeting: `Dear ${data.studentName},`,
+    bodyHtml: `
+      <p>Your scheduled scholarship interview has been marked as a <strong>no-show</strong> because attendance was not completed within the scheduled window.</p>
+      <div class="details-box">
+        ${
+          formattedDate
+            ? `<div class="detail-row"><span class="detail-label">Scheduled Time:</span><span class="detail-value">${formattedDate}</span></div>`
+            : ''
+        }
+        ${
+          data.reason
+            ? `<div class="detail-row"><span class="detail-label">Remarks:</span><span class="detail-value">${data.reason}</span></div>`
+            : ''
+        }
+      </div>
+      <p>The previous meeting room link has been closed. Please contact the scholarship coordinator or request a reschedule from your ViaScholar portal if applicable.</p>
+    `,
+    cta: {
+      text: 'View Application Status',
+      url: `${frontendUrl}/ApplicantsApplication`,
+    },
   });
 }

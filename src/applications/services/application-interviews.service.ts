@@ -11,6 +11,7 @@ import { ScheduleInterviewDto } from '../dto/schedule-interview.dto.js';
 import { RequestRescheduleDto } from '../dto/request-reschedule.dto.js';
 import { RescheduleInterviewDto } from '../dto/reschedule-interview.dto.js';
 import { CancelInterviewDto } from '../dto/cancel-interview.dto.js';
+import { DeclareInterviewOutcomeDto } from '../dto/declare-interview-outcome.dto.js';
 import { EventsGateway } from '../../events/events.gateway.js';
 import { NotificationsService } from '../../notifications/notifications.service.js';
 
@@ -305,6 +306,7 @@ export class ApplicationInterviewsService {
     const application = await this.prisma.application.findUnique({
       where: { application_id: applicationId },
       include: {
+        meeting: true,
         scholar_profile: {
           include: { user: true },
         },
@@ -323,11 +325,49 @@ export class ApplicationInterviewsService {
     const studentName =
       `${application.scholar_profile?.first_name} ${application.scholar_profile?.last_name}`.trim() ||
       'Applicant';
+    const studentEmail = application.scholar_profile?.user?.email;
+
+    const existingMeeting = (application as any).meeting;
+    const existingMeetingStatus = String(
+      existingMeeting?.status || '',
+    ).toUpperCase();
+    const shouldIssueFreshRoom =
+      !dto.manual_meeting_link &&
+      (!application.interview_meeting_link ||
+        ['NO_SHOW', 'COMPLETED', 'CANCELLED'].includes(existingMeetingStatus));
 
     let meetingUrl = application.interview_meeting_link;
-    const eventId = application.interview_calendar_event_id;
+    let eventId = application.interview_calendar_event_id;
 
-    if (eventId) {
+    if (shouldIssueFreshRoom) {
+      const oldMeetingLink =
+        application.interview_meeting_link || existingMeeting?.meeting_link;
+      if (oldMeetingLink) {
+        await this.googleCalendarService.closeMeetSpace(oldMeetingLink);
+      }
+      if (eventId) {
+        await this.googleCalendarService.deleteInterviewEvent(eventId);
+      }
+
+      const staffEmployee = await this.prisma.employee.findUnique({
+        where: { user_id: employeeUserId },
+        include: { user: true },
+      });
+      const staffEmail = staffEmployee?.user?.email;
+
+      const created = await this.googleCalendarService.createInterviewEvent({
+        title: `ViaScholar Scholarship Interview - ${studentName}`,
+        description:
+          dto.reschedule_notes ||
+          application.provider_notes ||
+          `Scholarship evaluation interview for ${studentName}.`,
+        startTime: newStartTime,
+        durationMinutes: dto.duration_minutes || 45,
+        attendeeEmails: [studentEmail, staffEmail].filter(Boolean) as string[],
+      });
+      meetingUrl = created.meetingUrl;
+      eventId = created.eventId ?? null;
+    } else if (eventId) {
       const updateResult =
         await this.googleCalendarService.updateInterviewEvent(eventId, {
           newStartTime,
@@ -350,6 +390,7 @@ export class ApplicationInterviewsService {
           stage_updated_at: new Date(),
           interview_at: newStartTime,
           interview_meeting_link: meetingUrl,
+          interview_calendar_event_id: eventId,
           provider_notes: dto.reschedule_notes || application.provider_notes,
           reschedule_reason: null,
           reviewed_by_employee_id: employee.employee_id,
@@ -366,6 +407,7 @@ export class ApplicationInterviewsService {
           scheduled_at: newStartTime,
           duration_minutes: dto.duration_minutes || 45,
           meeting_link: meetingUrl,
+          calendar_event_id: eventId,
           status: 'RESCHEDULED',
           notes: dto.reschedule_notes || application.provider_notes,
         },
@@ -374,6 +416,7 @@ export class ApplicationInterviewsService {
           scheduled_at: newStartTime,
           duration_minutes: dto.duration_minutes || 45,
           meeting_link: meetingUrl,
+          calendar_event_id: eventId,
           status: 'RESCHEDULED',
           notes: dto.reschedule_notes || application.provider_notes,
         },
@@ -387,8 +430,6 @@ export class ApplicationInterviewsService {
     );
 
     // Send updated schedule email to student
-    const studentEmail = application.scholar_profile?.user?.email;
-
     if (studentEmail) {
       void this.mailService.sendInterviewRescheduled(studentEmail, {
         studentName,
@@ -477,7 +518,12 @@ export class ApplicationInterviewsService {
       'Applicant';
     const studentEmail = application.scholar_profile?.user?.email;
 
-    // Best effort — the calendar service never throws, it only logs.
+    // Best effort — close Meet space & delete calendar event (neither throws).
+    if (application.interview_meeting_link) {
+      await this.googleCalendarService.closeMeetSpace(
+        application.interview_meeting_link,
+      );
+    }
     if (application.interview_calendar_event_id) {
       await this.googleCalendarService.deleteInterviewEvent(
         application.interview_calendar_event_id,
@@ -565,5 +611,423 @@ export class ApplicationInterviewsService {
     });
 
     return updated;
+  }
+
+  // 5. Staff declares an interview COMPLETED and locks/closes the Google Meet room.
+  async completeInterview(
+    employeeUserId: number,
+    applicationId: number,
+    dto: DeclareInterviewOutcomeDto = {},
+  ) {
+    const employee = await this.prisma.employee.findUnique({
+      where: { user_id: employeeUserId },
+    });
+
+    if (!employee) {
+      throw new BadRequestException(
+        'Reviewing staff employee record not found.',
+      );
+    }
+
+    const application = await this.prisma.application.findUnique({
+      where: { application_id: applicationId },
+      include: {
+        meeting: true,
+        scholar_profile: {
+          include: { user: true },
+        },
+      },
+    });
+
+    if (!application) {
+      throw new NotFoundException(`Application ID ${applicationId} not found.`);
+    }
+
+    const meeting = (application as any).meeting;
+    if (!application.interview_at && !meeting) {
+      throw new BadRequestException(
+        `Application ID ${applicationId} has no scheduled interview to complete.`,
+      );
+    }
+
+    if (String(meeting?.status || '').toUpperCase() === 'CANCELLED') {
+      throw new BadRequestException(
+        `Application ID ${applicationId} interview was cancelled and cannot be marked completed.`,
+      );
+    }
+
+    const meetingLinkToClose =
+      application.interview_meeting_link || meeting?.meeting_link;
+    if (meetingLinkToClose) {
+      await this.googleCalendarService.closeMeetSpace(meetingLinkToClose);
+    }
+
+    const now = new Date();
+    const trimmedNotes = dto.notes?.trim();
+    const wasNoShow = String(meeting?.status || '').toUpperCase() === 'NO_SHOW';
+    const resolvedNotes = trimmedNotes
+      ? trimmedNotes
+      : wasNoShow
+        ? null
+        : meeting?.notes || application.provider_notes || null;
+    const studentName =
+      `${application.scholar_profile?.first_name} ${application.scholar_profile?.last_name}`.trim() ||
+      'Applicant';
+    const scheduledAt =
+      application.interview_at || meeting?.scheduled_at || now;
+
+    const [updated] = await this.prisma.$transaction([
+      this.prisma.application.update({
+        where: { application_id: applicationId },
+        data: {
+          stage: 'Interview Completed',
+          stage_updated_at: now,
+          interview_meeting_link: null,
+          reschedule_reason: null,
+          provider_notes: trimmedNotes || application.provider_notes,
+          reviewed_by_employee_id: employee.employee_id,
+        },
+      }),
+      this.prisma.meeting.upsert({
+        where: { application_id: applicationId },
+        create: {
+          application_id: applicationId,
+          scholar_profile_id: application.scholar_profile_id,
+          employee_id: employee.employee_id,
+          title: `ViaScholar Scholarship Interview - ${studentName}`,
+          meeting_date: toDateOnly(scheduledAt),
+          scheduled_at: scheduledAt,
+          status: 'COMPLETED',
+          notes: resolvedNotes,
+        },
+        update: {
+          status: 'COMPLETED',
+          notes: resolvedNotes,
+        },
+      }),
+    ]);
+
+    await this.auditService.log(
+      employeeUserId,
+      'INTERVIEW_COMPLETED',
+      `Interview marked COMPLETED for application ID ${applicationId}.${trimmedNotes ? ` Notes: ${trimmedNotes}` : ''}`,
+    );
+
+    const payload = {
+      applicationId,
+      scholarProfileId: application.scholar_profile_id,
+      studentName,
+      notes: trimmedNotes,
+      completedAt: now.toISOString(),
+    };
+    this.eventsGateway.emitToStaff('interview:completed', payload);
+    if (application.scholar_profile?.user_id) {
+      this.eventsGateway.emitToUser(
+        application.scholar_profile.user_id,
+        'interview:completed',
+        payload,
+      );
+
+      void this.notificationsService.notifyUser(
+        application.scholar_profile.user_id,
+        {
+          title: 'Interview Completed',
+          message:
+            'Your scholarship interview has been marked as completed by the committee.',
+          category: 'interview',
+          link: '/ApplicantsApplication',
+        },
+      );
+    }
+
+    void this.notificationsService.notifyStaff({
+      title: 'Interview Completed',
+      message: `Interview with ${studentName} was marked as completed.`,
+      category: 'interview',
+      link: '/CoordinatorMeeting',
+    });
+
+    return updated;
+  }
+
+  // 6. Staff declares an interview NO_SHOW and locks/closes the Google Meet room.
+  async markInterviewNoShow(
+    employeeUserId: number,
+    applicationId: number,
+    dto: DeclareInterviewOutcomeDto = {},
+  ) {
+    const employee = await this.prisma.employee.findUnique({
+      where: { user_id: employeeUserId },
+    });
+
+    if (!employee) {
+      throw new BadRequestException(
+        'Reviewing staff employee record not found.',
+      );
+    }
+
+    const application = await this.prisma.application.findUnique({
+      where: { application_id: applicationId },
+      include: {
+        meeting: true,
+        scholar_profile: {
+          include: { user: true },
+        },
+      },
+    });
+
+    if (!application) {
+      throw new NotFoundException(`Application ID ${applicationId} not found.`);
+    }
+
+    const meeting = (application as any).meeting;
+    if (!application.interview_at && !meeting) {
+      throw new BadRequestException(
+        `Application ID ${applicationId} has no scheduled interview to mark as no-show.`,
+      );
+    }
+
+    const currentMeetingStatus = String(meeting?.status || '').toUpperCase();
+    if (['CANCELLED', 'COMPLETED'].includes(currentMeetingStatus)) {
+      throw new BadRequestException(
+        `Application ID ${applicationId} interview is already ${currentMeetingStatus.toLowerCase()}.`,
+      );
+    }
+
+    const meetingLinkToClose =
+      application.interview_meeting_link || meeting?.meeting_link;
+    if (meetingLinkToClose) {
+      await this.googleCalendarService.closeMeetSpace(meetingLinkToClose);
+    }
+
+    const now = new Date();
+    const reason =
+      dto.reason?.trim() ||
+      dto.notes?.trim() ||
+      'Applicant did not attend the scheduled interview.';
+    const studentName =
+      `${application.scholar_profile?.first_name} ${application.scholar_profile?.last_name}`.trim() ||
+      'Applicant';
+    const studentEmail = application.scholar_profile?.user?.email;
+    const scheduledAt =
+      application.interview_at || meeting?.scheduled_at || now;
+
+    const [updated] = await this.prisma.$transaction([
+      this.prisma.application.update({
+        where: { application_id: applicationId },
+        data: {
+          status: 'UNDER_REVIEW',
+          stage: 'Interview No-Show',
+          stage_updated_at: now,
+          interview_meeting_link: null,
+          reschedule_reason: reason,
+          reviewed_by_employee_id: employee.employee_id,
+        },
+      }),
+      this.prisma.meeting.upsert({
+        where: { application_id: applicationId },
+        create: {
+          application_id: applicationId,
+          scholar_profile_id: application.scholar_profile_id,
+          employee_id: employee.employee_id,
+          title: `ViaScholar Scholarship Interview - ${studentName}`,
+          meeting_date: toDateOnly(scheduledAt),
+          scheduled_at: scheduledAt,
+          status: 'NO_SHOW',
+          notes: reason,
+        },
+        update: {
+          status: 'NO_SHOW',
+          notes: reason,
+        },
+      }),
+    ]);
+
+    await this.auditService.log(
+      employeeUserId,
+      'INTERVIEW_NO_SHOW',
+      `Interview marked NO_SHOW for application ID ${applicationId}. Reason: ${reason}`,
+    );
+
+    if (studentEmail) {
+      void this.mailService.sendInterviewNoShow(studentEmail, {
+        studentName,
+        scheduledAt,
+        reason,
+      });
+    }
+
+    const payload = {
+      applicationId,
+      scholarProfileId: application.scholar_profile_id,
+      studentName,
+      reason,
+      flaggedAt: now.toISOString(),
+    };
+    this.eventsGateway.emitToStaff('interview:no_show', payload);
+    if (application.scholar_profile?.user_id) {
+      this.eventsGateway.emitToUser(
+        application.scholar_profile.user_id,
+        'interview:no_show',
+        payload,
+      );
+
+      void this.notificationsService.notifyUser(
+        application.scholar_profile.user_id,
+        {
+          title: 'Interview Marked as No-Show',
+          message:
+            'Your scheduled interview was marked as a no-show and the meeting link is now closed.',
+          category: 'interview',
+          link: '/ApplicantsApplication',
+        },
+      );
+    }
+
+    void this.notificationsService.notifyStaff({
+      title: 'Interview No-Show',
+      message: `Interview with ${studentName} was marked as no-show.`,
+      category: 'interview',
+      link: '/CoordinatorMeeting',
+    });
+
+    return updated;
+  }
+
+  // 7. Scheduled sweep: auto-flag overdue undeclared interviews as NO_SHOW and lock rooms.
+  async processOverdueInterviews(
+    now = new Date(),
+    graceMinutes = 15,
+  ): Promise<{ evaluated: number; flagged: number }> {
+    const activeMeetings = await this.prisma.meeting.findMany({
+      where: {
+        status: { in: ['SCHEDULED', 'RESCHEDULED'] },
+        scheduled_at: { not: null },
+        application_id: { not: null },
+      },
+      include: {
+        application: {
+          include: {
+            scholar_profile: {
+              include: { user: true },
+            },
+          },
+        },
+      },
+    });
+
+    let flagged = 0;
+
+    for (const meeting of activeMeetings) {
+      if (!meeting.scheduled_at || !meeting.application_id || !meeting.application) {
+        continue;
+      }
+
+      const durationMinutes = meeting.duration_minutes ?? 45;
+      const cutoffMs =
+        meeting.scheduled_at.getTime() +
+        (durationMinutes + graceMinutes) * 60_000;
+      if (now.getTime() < cutoffMs) {
+        continue;
+      }
+
+      const meetingLink =
+        meeting.meeting_link || meeting.application.interview_meeting_link;
+      const hadActivity = meetingLink
+        ? await this.googleCalendarService.hasMeetConferenceActivity(
+            meetingLink,
+          )
+        : null;
+
+      if (meetingLink) {
+        await this.googleCalendarService.closeMeetSpace(meetingLink);
+      }
+
+      const autoReason =
+        hadActivity === false
+          ? 'Automatically flagged as no-show: nobody entered the Google Meet room within the scheduled time window.'
+          : hadActivity === true
+            ? 'Automatically flagged as no-show: room activity was detected, but the coordinator did not declare an outcome within the grace period. Staff may override to Completed or Reschedule.'
+            : 'Automatically flagged as no-show: interview outcome was not declared within the scheduled time window.';
+
+      const studentName =
+        `${meeting.application.scholar_profile?.first_name} ${meeting.application.scholar_profile?.last_name}`.trim() ||
+        'Applicant';
+      const studentEmail = meeting.application.scholar_profile?.user?.email;
+
+      await this.prisma.$transaction([
+        this.prisma.meeting.update({
+          where: { meeting_id: meeting.meeting_id },
+          data: {
+            status: 'NO_SHOW',
+            notes: autoReason,
+          },
+        }),
+        this.prisma.application.update({
+          where: { application_id: meeting.application_id },
+          data: {
+            status: 'UNDER_REVIEW',
+            stage: 'Interview No-Show',
+            stage_updated_at: now,
+            interview_meeting_link: null,
+            reschedule_reason: autoReason,
+          },
+        }),
+      ]);
+
+      flagged += 1;
+
+      await this.auditService.log(
+        null,
+        'INTERVIEW_AUTO_NO_SHOW',
+        `Interview automatically flagged as NO_SHOW for application ID ${meeting.application_id} (${autoReason}).`,
+      );
+
+      if (studentEmail) {
+        void this.mailService.sendInterviewNoShow(studentEmail, {
+          studentName,
+          scheduledAt: meeting.scheduled_at,
+          reason: autoReason,
+        });
+      }
+
+      const payload = {
+        applicationId: meeting.application_id,
+        scholarProfileId: meeting.application.scholar_profile_id,
+        studentName,
+        reason: autoReason,
+        autoFlagged: true,
+        hadConferenceActivity: hadActivity,
+        flaggedAt: now.toISOString(),
+      };
+      this.eventsGateway.emitToStaff('interview:no_show', payload);
+      if (meeting.application.scholar_profile?.user_id) {
+        this.eventsGateway.emitToUser(
+          meeting.application.scholar_profile.user_id,
+          'interview:no_show',
+          payload,
+        );
+
+        void this.notificationsService.notifyUser(
+          meeting.application.scholar_profile.user_id,
+          {
+            title: 'Interview Expired (No-Show)',
+            message:
+              'Your scheduled interview window has ended without completion and was flagged as a no-show.',
+            category: 'interview',
+            link: '/ApplicantsApplication',
+          },
+        );
+      }
+
+      void this.notificationsService.notifyStaff({
+        title: 'Interview Auto-Flagged as No-Show',
+        message: `Interview with ${studentName} expired past its ${graceMinutes}-minute grace period and was flagged as no-show.`,
+        category: 'interview',
+        link: '/CoordinatorMeeting',
+      });
+    }
+
+    return { evaluated: activeMeetings.length, flagged };
   }
 }

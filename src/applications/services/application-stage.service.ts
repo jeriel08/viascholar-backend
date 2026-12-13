@@ -66,6 +66,13 @@ export class ApplicationStageService {
         scholar_profile: {
           include: { user: true },
         },
+        meeting: {
+          select: {
+            status: true,
+            scheduled_at: true,
+            duration_minutes: true,
+          },
+        },
       },
     });
 
@@ -113,11 +120,18 @@ export class ApplicationStageService {
       }
     }
 
-    // Check if an interview has already taken place
-    const hasCompletedInterview = Boolean(
-      application.interview_at &&
-      new Date(application.interview_at) <= new Date(),
-    );
+    // Check if an interview has genuinely been completed
+    const meetingStatus = application.meeting?.status?.toUpperCase();
+    const stageLower = application.stage.toLowerCase();
+    const hasCompletedInterview = application.meeting
+      ? meetingStatus === 'COMPLETED'
+      : stageLower === 'interview completed' ||
+        (Boolean(
+          application.interview_at &&
+          new Date(application.interview_at) <= new Date(),
+        ) &&
+          !stageLower.includes('no-show') &&
+          !stageLower.includes('cancel'));
 
     if (
       (isCoordinatorAccepting || isGrantorApproving) &&
