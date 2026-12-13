@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { Prisma, Role } from '../generated/prisma/client.js';
 import { AppCacheService } from '../common/cache/app-cache.service.js';
+import { jwtUserCacheKey } from '../auth/strategies/jwt.strategy.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { AuditService } from '../audit/audit.service.js';
 import { MailService } from '../mail/mail.service.js';
@@ -13,6 +14,10 @@ import { CreateApplicationDto } from './dto/create-application.dto.js';
 import { QueryApplicationsDto } from './dto/query-applications.dto.js';
 import { EventsGateway } from '../events/events.gateway.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
+import {
+  computeFallbackGeneralAverage,
+  isHighSchoolReportCard,
+} from '../documents/utils/gwa-fallback.util.js';
 
 @Injectable()
 export class ApplicationsService {
@@ -45,53 +50,97 @@ export class ApplicationsService {
       );
     }
 
-    // Verify student_number uniqueness across other profiles
-    if (dto.student_number) {
-      const duplicateStudentNum = await this.prisma.scholarProfile.findFirst({
-        where: {
-          student_number: dto.student_number,
-          profile_id: { not: scholar.profile_id },
-        },
-      });
-      if (duplicateStudentNum) {
-        throw new ConflictException(
-          'Student number is already in use by another applicant.',
-        );
-      }
+    const trimmedSchool = dto.school_name?.trim() || '';
+    const trimmedCourse = dto.course_of_study?.trim() || '';
+    const trimmedRelative = dto.relative_employee?.trim() || '';
+
+    const [
+      duplicateStudentNum,
+      duplicatePhone,
+      duplicateRelative,
+      existingSchool,
+      matchedGrading,
+      existingProgram,
+    ] = await Promise.all([
+      dto.student_number
+        ? this.prisma.scholarProfile.findFirst({
+            where: {
+              student_number: dto.student_number,
+              profile_id: { not: scholar.profile_id },
+            },
+          })
+        : Promise.resolve(null),
+      dto.phone_number
+        ? this.prisma.scholarProfile.findFirst({
+            where: {
+              phone_number: dto.phone_number,
+              profile_id: { not: scholar.profile_id },
+            },
+          })
+        : Promise.resolve(null),
+      trimmedRelative
+        ? this.prisma.scholarProfile.findFirst({
+            where: {
+              relative_employee: {
+                equals: trimmedRelative,
+                mode: 'insensitive',
+              },
+              profile_id: { not: scholar.profile_id },
+            },
+          })
+        : Promise.resolve(null),
+      trimmedSchool
+        ? this.prisma.school.findFirst({
+            where: {
+              school_name: { equals: trimmedSchool, mode: 'insensitive' },
+            },
+          })
+        : Promise.resolve(null),
+      trimmedSchool
+        ? this.prisma.schoolGradingSystem.findFirst({
+            where: {
+              school_name: { equals: trimmedSchool, mode: 'insensitive' },
+            },
+          })
+        : Promise.resolve(null),
+      trimmedCourse
+        ? this.prisma.academicProgram.findFirst({
+            where: {
+              OR: [
+                {
+                  program_name: {
+                    equals: trimmedCourse,
+                    mode: 'insensitive',
+                  },
+                },
+                {
+                  program_code: {
+                    equals: trimmedCourse.toUpperCase(),
+                    mode: 'insensitive',
+                  },
+                },
+              ],
+            },
+          })
+        : Promise.resolve(null),
+    ]);
+
+    if (duplicateStudentNum) {
+      throw new ConflictException(
+        'Student number is already in use by another applicant.',
+      );
     }
 
-    // Verify phone_number uniqueness if provided/updated
-    if (dto.phone_number) {
-      const duplicatePhone = await this.prisma.scholarProfile.findFirst({
-        where: {
-          phone_number: dto.phone_number,
-          profile_id: { not: scholar.profile_id },
-        },
-      });
-      if (duplicatePhone) {
-        throw new ConflictException(
-          'Phone number is already in use by another profile.',
-        );
-      }
+    if (duplicatePhone) {
+      throw new ConflictException(
+        'Phone number is already in use by another profile.',
+      );
     }
 
-    // Verify relative_employee uniqueness across other profiles (1 scholar per employee policy)
-    if (dto.relative_employee?.trim()) {
-      const trimmedRelative = dto.relative_employee.trim();
-      const duplicateRelative = await this.prisma.scholarProfile.findFirst({
-        where: {
-          relative_employee: {
-            equals: trimmedRelative,
-            mode: 'insensitive',
-          },
-          profile_id: { not: scholar.profile_id },
-        },
-      });
-      if (duplicateRelative) {
-        throw new ConflictException(
-          'This relative employee is already associated with another scholar or applicant. The company policy permits only 1 scholar per employee.',
-        );
-      }
+    if (duplicateRelative) {
+      throw new ConflictException(
+        'This relative employee is already associated with another scholar or applicant. The company policy permits only 1 scholar per employee.',
+      );
     }
 
     const applicantName =
@@ -100,23 +149,7 @@ export class ApplicationsService {
 
     let scholarProfileSchoolId: number | null = scholar.school_id;
 
-    if (dto.school_name?.trim()) {
-      const trimmedSchool = dto.school_name.trim();
-
-      // Check existing in schools table
-      const existingSchool = await this.prisma.school.findFirst({
-        where: {
-          school_name: { equals: trimmedSchool, mode: 'insensitive' },
-        },
-      });
-
-      // Check existing in school_grading_systems
-      const matchedGrading = await this.prisma.schoolGradingSystem.findFirst({
-        where: {
-          school_name: { equals: trimmedSchool, mode: 'insensitive' },
-        },
-      });
-
+    if (trimmedSchool) {
       if (matchedGrading) {
         scholarProfileSchoolId = matchedGrading.school_id;
       } else {
@@ -165,143 +198,132 @@ export class ApplicationsService {
       }
     }
 
-    if (dto.course_of_study?.trim()) {
-      const trimmedCourse = dto.course_of_study.trim();
-      const existingProgram = await this.prisma.academicProgram.findFirst({
-        where: {
-          OR: [
-            { program_name: { equals: trimmedCourse, mode: 'insensitive' } },
-            { program_code: { equals: trimmedCourse.toUpperCase(), mode: 'insensitive' } },
-          ],
-        },
-      });
-
-      if (!existingProgram) {
-        // Propose new academic program: registered as inactive (pending staff verification)
-        const pWords = trimmedCourse
-          .replace(/[^a-zA-Z0-9\s-]/g, '')
-          .split(/[\s-]+/)
-          .filter((w) => w.length > 0);
-        let generatedProgramCode = '';
-        if (pWords[0]?.toUpperCase().startsWith('BS') && pWords[0].length > 2) {
-          generatedProgramCode = pWords[0].toUpperCase();
-        } else if (
-          ['BS', 'AB', 'BA', 'MS', 'MA', 'BEED', 'BSED'].includes(
-            pWords[0]?.toUpperCase(),
-          )
-        ) {
-          const prefix = pWords[0].toUpperCase();
-          const rest = pWords
-            .slice(1)
-            .filter((w) => !/^(in|of|and|the|for|major)$/i.test(w))
-            .map((w) => w[0]?.toUpperCase())
-            .join('');
-          generatedProgramCode = `${prefix}${rest}`.slice(0, 10);
-        } else {
-          generatedProgramCode = pWords
-            .filter((w) => !/^(in|of|and|the|for|major)$/i.test(w))
-            .map((w) => w[0]?.toUpperCase())
-            .join('')
-            .slice(0, 10);
-        }
-
-        if (!generatedProgramCode || generatedProgramCode.length < 2) {
-          generatedProgramCode = trimmedCourse
-            .replace(/[^A-Za-z0-9]/g, '')
-            .slice(0, 6)
-            .toUpperCase();
-        }
-
-        const pCodeExists = await this.prisma.academicProgram.findUnique({
-          where: { program_code: generatedProgramCode },
-        });
-        if (pCodeExists) {
-          generatedProgramCode = `${generatedProgramCode.slice(0, 8)}${Math.floor(
-            10 + Math.random() * 89,
-          )}`;
-        }
-
-        const newProgram = await this.prisma.academicProgram.create({
-          data: {
-            program_code: generatedProgramCode,
-            program_name: trimmedCourse,
-            category: 'College',
-            description: `Proposed by applicant (${applicantName})`,
-            is_active: false, // Pending verification
-          },
-        });
-
-        await this.cacheService.delPattern('settings:programs:');
-        this.eventsGateway.emitToAll('program:created', newProgram);
-
-        // Notify Coordinator, Grantor, and Admin
-        await this.notificationsService.createForRoles(
-          [Role.COORDINATOR, Role.GRANTOR, Role.ADMIN],
-          {
-            title: 'New Program Proposed',
-            message: `${applicantName} proposed new academic program "${trimmedCourse}". Review and verify to make it available for all applicants.`,
-            category: 'program',
-            link: '/AcademicPrograms',
-          },
-        );
+    if (trimmedCourse && !existingProgram) {
+      // Propose new academic program: registered as inactive (pending staff verification)
+      const pWords = trimmedCourse
+        .replace(/[^a-zA-Z0-9\s-]/g, '')
+        .split(/[\s-]+/)
+        .filter((w) => w.length > 0);
+      let generatedProgramCode = '';
+      if (pWords[0]?.toUpperCase().startsWith('BS') && pWords[0].length > 2) {
+        generatedProgramCode = pWords[0].toUpperCase();
+      } else if (
+        ['BS', 'AB', 'BA', 'MS', 'MA', 'BEED', 'BSED'].includes(
+          pWords[0]?.toUpperCase(),
+        )
+      ) {
+        const prefix = pWords[0].toUpperCase();
+        const rest = pWords
+          .slice(1)
+          .filter((w) => !/^(in|of|and|the|for|major)$/i.test(w))
+          .map((w) => w[0]?.toUpperCase())
+          .join('');
+        generatedProgramCode = `${prefix}${rest}`.slice(0, 10);
+      } else {
+        generatedProgramCode = pWords
+          .filter((w) => !/^(in|of|and|the|for|major)$/i.test(w))
+          .map((w) => w[0]?.toUpperCase())
+          .join('')
+          .slice(0, 10);
       }
-    }
 
-    // Update track, course, student number, and addresses on scholar profile
-    await this.prisma.scholarProfile.update({
-      where: { profile_id: scholar.profile_id },
-      data: {
-        scholarship_track: dto.scholarship_track,
-        course_of_study: dto.course_of_study,
-        school_name: dto.school_name,
-        school_id: scholarProfileSchoolId,
-        student_number: dto.student_number,
-        student_address: dto.student_address,
-        school_address: dto.school_address,
-        phone_number: dto.phone_number || scholar.phone_number,
-        relative_employee: dto.relative_employee?.trim() || scholar.relative_employee,
-        current_year_level:
-          dto.current_year_level !== undefined
-            ? dto.current_year_level
-            : scholar.current_year_level,
-      },
-    });
+      if (!generatedProgramCode || generatedProgramCode.length < 2) {
+        generatedProgramCode = trimmedCourse
+          .replace(/[^A-Za-z0-9]/g, '')
+          .slice(0, 6)
+          .toUpperCase();
+      }
 
-    // Find existing application or create new one
-    let application = scholar.applications[0];
+      const pCodeExists = await this.prisma.academicProgram.findUnique({
+        where: { program_code: generatedProgramCode },
+      });
+      if (pCodeExists) {
+        generatedProgramCode = `${generatedProgramCode.slice(0, 8)}${Math.floor(
+          10 + Math.random() * 89,
+        )}`;
+      }
 
-    if (!application) {
-      application = await this.prisma.application.create({
+      const newProgram = await this.prisma.academicProgram.create({
         data: {
-          scholar_profile_id: scholar.profile_id,
-          stage: 'Draft',
-          status: 'PENDING',
+          program_code: generatedProgramCode,
+          program_name: trimmedCourse,
+          category: 'College',
+          description: `Proposed by applicant (${applicantName})`,
+          is_active: false, // Pending verification
         },
       });
+
+      await this.cacheService.delPattern('settings:programs:');
+      this.eventsGateway.emitToAll('program:created', newProgram);
+
+      // Notify Coordinator, Grantor, and Admin
+      await this.notificationsService.createForRoles(
+        [Role.COORDINATOR, Role.GRANTOR, Role.ADMIN],
+        {
+          title: 'New Program Proposed',
+          message: `${applicantName} proposed new academic program "${trimmedCourse}". Review and verify to make it available for all applicants.`,
+          category: 'program',
+          link: '/AcademicPrograms',
+        },
+      );
     }
+
+    const existingApplication = scholar.applications[0];
+    const profileUpdateData = {
+      scholarship_track: dto.scholarship_track,
+      course_of_study: dto.course_of_study,
+      school_name: dto.school_name,
+      school_id: scholarProfileSchoolId,
+      student_number: dto.student_number,
+      student_address: dto.student_address,
+      school_address: dto.school_address,
+      phone_number: dto.phone_number || scholar.phone_number,
+      relative_employee: trimmedRelative || scholar.relative_employee,
+      current_year_level:
+        dto.current_year_level !== undefined
+          ? dto.current_year_level
+          : scholar.current_year_level,
+    };
+
+    // Update track, course, student number, and addresses on scholar profile (and create draft app if missing)
+    const application = existingApplication
+      ? (await this.prisma.scholarProfile.update({
+          where: { profile_id: scholar.profile_id },
+          data: profileUpdateData,
+        }),
+        existingApplication)
+      : (
+          await Promise.all([
+            this.prisma.scholarProfile.update({
+              where: { profile_id: scholar.profile_id },
+              data: profileUpdateData,
+            }),
+            this.prisma.application.create({
+              data: {
+                scholar_profile_id: scholar.profile_id,
+                stage: 'Draft',
+                status: 'PENDING',
+              },
+            }),
+          ])
+        )[1];
 
     // Check if the applicant already has confirmed documents
     const hasConfirmedDoc = scholar.documents?.some(
       (d) => d.status === 'STUDENT_CONFIRMED' || d.status === 'VERIFIED',
     );
 
-    // If documents have not yet been confirmed, this is Step 1 of the application wizard.
-    // Save details without firing premature "Application Submitted" notifications to staff.
-    if (!hasConfirmedDoc) {
-      await this.auditService.log(
-        userId,
-        'APPLICATION_DETAILS_SAVED',
-        `Scholar (User ID: ${userId}) saved applicant details for application (ID: ${application.application_id}).`,
-      );
-      return application;
-    }
+    const auditAction = !hasConfirmedDoc
+      ? 'APPLICATION_DETAILS_SAVED'
+      : 'APPLICATION_DETAILS_UPDATED';
+    const auditDetails = !hasConfirmedDoc
+      ? `Scholar (User ID: ${userId}) saved applicant details for application (ID: ${application.application_id}).`
+      : `Scholar (User ID: ${userId}) updated applicant details for application (ID: ${application.application_id}).`;
 
-    // If documents are already confirmed, the student is updating their existing details.
-    await this.auditService.log(
-      userId,
-      'APPLICATION_DETAILS_UPDATED',
-      `Scholar (User ID: ${userId}) updated applicant details for application (ID: ${application.application_id}).`,
-    );
+    await Promise.all([
+      this.cacheService.del(jwtUserCacheKey(userId)),
+      this.auditService.log(userId, auditAction, auditDetails),
+    ]);
 
     return application;
   }
@@ -432,7 +454,6 @@ export class ApplicationsService {
         applications: {
           include: {
             reviewed_by_employee: true,
-            scholar_profile: true,
             meetings: {
               select: {
                 meeting_id: true,
@@ -464,9 +485,11 @@ export class ApplicationsService {
       );
     }
 
-    const app = scholar.applications[0];
+    const { applications, ...scholarProfile } = scholar;
+    const app = applications[0];
     return {
       ...app,
+      scholar_profile: scholarProfile,
       meeting: app.meetings?.[0] ?? null,
     };
   }
@@ -557,7 +580,12 @@ export class ApplicationsService {
       this.prisma.scholarDocument.findMany({
         where: { scholar_profile_id: { in: profileIds } },
         orderBy: { uploaded_at: 'desc' },
-        select: { scholar_profile_id: true, confirmed_data: true },
+        select: {
+          scholar_profile_id: true,
+          document_type: true,
+          extracted_data: true,
+          confirmed_data: true,
+        },
       }),
     ]);
     const gpaByProfile = new Map<number, number>();
@@ -569,12 +597,39 @@ export class ApplicationsService {
     const confirmedByProfile = new Map<number, number>();
     for (const doc of documents) {
       if (confirmedByProfile.has(doc.scholar_profile_id)) continue;
-      const raw = (doc.confirmed_data as { general_average?: unknown } | null)
-        ?.general_average;
+      const confirmedData = doc.confirmed_data as {
+        general_average?: unknown;
+        grade_items?: Array<{
+          subject_code?: string | null;
+          subject_name?: string | null;
+          units?: number | string | null;
+          grade?: number | string | null;
+        }>;
+      } | null;
+      const extractedData = doc.extracted_data as {
+        detected_document_type?: string | null;
+        grading_legend?: {
+          grading_scale?: string | null;
+          special_codes?: Record<string, string> | null;
+        } | null;
+      } | null;
+      const raw = confirmedData?.general_average;
       const value =
         typeof raw === 'number' || typeof raw === 'string' ? Number(raw) : NaN;
       if (Number.isFinite(value) && value > 0) {
         confirmedByProfile.set(doc.scholar_profile_id, value);
+      } else if (confirmedData?.grade_items?.length) {
+        const computed = computeFallbackGeneralAverage({
+          grades: confirmedData.grade_items,
+          isForm138: isHighSchoolReportCard(
+            doc.document_type,
+            extractedData?.detected_document_type,
+          ),
+          gradingLegend: extractedData?.grading_legend,
+        });
+        if (computed !== undefined) {
+          confirmedByProfile.set(doc.scholar_profile_id, computed);
+        }
       }
     }
 

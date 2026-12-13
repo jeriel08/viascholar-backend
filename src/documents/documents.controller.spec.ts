@@ -17,8 +17,18 @@ import type { UpdateGradeReportStatusDto } from './dto/update-grade-report-statu
 import type { SubmitAppealDto } from './dto/submit-appeal.dto.js';
 import type { ReviewAppealDto } from './dto/review-appeal.dto.js';
 
-const makeRequest = (userId = 7, role: Role = Role.SCHOLAR) => ({
-  user: { user_id: userId, role },
+const makeRequest = (
+  userId = 7,
+  role: Role = Role.SCHOLAR,
+  profileId?: number,
+) => ({
+  user: {
+    user_id: userId,
+    role,
+    ...(profileId !== undefined
+      ? { scholar_profile: { profile_id: profileId } }
+      : {}),
+  },
 });
 
 const makeFile = (
@@ -131,10 +141,13 @@ describe('DocumentsController', () => {
       expect(storageMock.deleteDocument).toHaveBeenCalledWith(3, 55);
     });
 
-    it('delegates getMyDocuments with the user and optional document type', () => {
-      void controller.getMyDocuments(makeRequest(3), 'Form 138');
+    it('delegates getMyDocuments with the user, optional document type, and cached profile id', () => {
+      void controller.getMyDocuments(
+        makeRequest(3, Role.SCHOLAR, 15),
+        'Form 138',
+      );
 
-      expect(storageMock.getMyDocuments).toHaveBeenCalledWith(3, 'Form 138');
+      expect(storageMock.getMyDocuments).toHaveBeenCalledWith(3, 'Form 138', 15);
     });
 
     it('delegates getMyGradeReports with the authenticated user', () => {

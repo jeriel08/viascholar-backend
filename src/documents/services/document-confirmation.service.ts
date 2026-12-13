@@ -22,6 +22,10 @@ import {
   matchApplicantName,
   requiresApplicantNameMatch,
 } from '../utils/name-match.util.js';
+import {
+  computeFallbackGeneralAverage,
+  isHighSchoolReportCard,
+} from '../utils/gwa-fallback.util.js';
 
 interface ConfirmedGradeData {
   academic_year?: string;
@@ -39,6 +43,11 @@ interface ExtractedDocData {
   academic_year?: string;
   semester?: string;
   general_average?: number | string;
+  detected_document_type?: string;
+  grading_legend?: {
+    grading_scale?: string | null;
+    special_codes?: Record<string, string> | null;
+  } | null;
   student_name?: string;
   name?: string;
   grades?: {
@@ -136,13 +145,6 @@ export class DocumentConfirmationService {
       }
     }
 
-    const generalAverage =
-      dto.general_average != null
-        ? Number(dto.general_average)
-        : extracted.general_average != null
-          ? Number(extracted.general_average)
-          : undefined;
-
     const rawGrades = Array.isArray(extracted.grades) ? extracted.grades : [];
     const gradeItems = dto.grade_items?.length
       ? dto.grade_items.map((i) => ({
@@ -159,6 +161,28 @@ export class DocumentConfirmationService {
             units: i.units != null ? Number(i.units) : 1,
             grade: Number(i.grade),
           }));
+
+    const dtoGa =
+      dto.general_average != null ? Number(dto.general_average) : NaN;
+    const extractedGa =
+      extracted.general_average != null
+        ? Number(extracted.general_average)
+        : NaN;
+    const generalAverage =
+      dto.general_average != null && Number.isFinite(dtoGa) && dtoGa > 0
+        ? dtoGa
+        : extracted.general_average != null &&
+            Number.isFinite(extractedGa) &&
+            extractedGa > 0
+          ? extractedGa
+          : computeFallbackGeneralAverage({
+              grades: gradeItems,
+              isForm138: isHighSchoolReportCard(
+                doc.document_type,
+                extracted.detected_document_type,
+              ),
+              gradingLegend: extracted.grading_legend,
+            });
 
     const submittedAcademicYears = [dto.academic_year, extracted.academic_year]
       .map((value) => (typeof value === 'string' ? value.trim() : ''))

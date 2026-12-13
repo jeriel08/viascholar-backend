@@ -67,6 +67,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
 
     // Recover any pre-fix shifted scholar profile that was left in onboarding statuses
     if (
+      user.role === 'SCHOLAR' &&
       user.scholar_profile &&
       [
         'PENDING_SCHOOL_SELECTION',

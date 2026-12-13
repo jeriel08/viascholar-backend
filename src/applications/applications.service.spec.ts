@@ -1,4 +1,4 @@
-﻿import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   ConflictException,
@@ -644,6 +644,35 @@ describe('ApplicationsService', () => {
       expect(result).toEqual(
         objectMatching({
           general_average: 1.5,
+          general_average_source: 'confirmed',
+        }),
+      );
+    });
+
+    it('computes fallback general_average from confirmed TOR grade_items when general_average was omitted', async () => {
+      prisma.application.findMany.mockResolvedValue([
+        { application_id: 1, scholar_profile_id: 11, stage: 'Submitted' },
+      ]);
+      prisma.scholarDocument.findMany.mockResolvedValue([
+        {
+          scholar_profile_id: 11,
+          document_type: 'TOR',
+          extracted_data: { detected_document_type: 'TRANSCRIPT_OF_RECORDS' },
+          confirmed_data: {
+            general_average: null,
+            grade_items: [
+              { subject_code: 'IT 101', units: 3, grade: 3.5 },
+              { subject_code: 'GE 101', units: 2, grade: 4.0 },
+            ],
+          },
+        },
+      ]);
+
+      const [result] = await service.findAll({});
+
+      expect(result).toEqual(
+        objectMatching({
+          general_average: 3.7,
           general_average_source: 'confirmed',
         }),
       );

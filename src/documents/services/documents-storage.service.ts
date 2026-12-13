@@ -359,15 +359,26 @@ export class DocumentsStorageService {
   }
 
   // 2. Scholar views their own documents
-  async getMyDocuments(userId: number, documentType?: string) {
-    const scholar = await this.prisma.scholarProfile.findUnique({
-      where: { user_id: userId },
-    });
-    if (!scholar) {
-      throw new NotFoundException('Scholar profile not found.');
+  async getMyDocuments(
+    userId: number,
+    documentType?: string,
+    scholarProfileId?: number,
+  ) {
+    let resolvedProfileId =
+      typeof scholarProfileId === 'number' ? scholarProfileId : undefined;
+
+    if (resolvedProfileId === undefined) {
+      const scholar = await this.prisma.scholarProfile.findUnique({
+        where: { user_id: userId },
+        select: { profile_id: true },
+      });
+      if (!scholar) {
+        throw new NotFoundException('Scholar profile not found.');
+      }
+      resolvedProfileId = scholar.profile_id;
     }
 
-    const where: any = { scholar_profile_id: scholar.profile_id };
+    const where: any = { scholar_profile_id: resolvedProfileId };
     if (documentType) {
       where.document_type = documentType;
     }

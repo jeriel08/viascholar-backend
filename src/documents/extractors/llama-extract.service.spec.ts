@@ -388,4 +388,56 @@ describe('LlamaExtractService extended paths', () => {
       expect(result.academic_year).toBe('2026-2027');
     });
   });
+
+  describe('fallback GWA computation for multi-semester TORs', () => {
+    it('computes weighted general_average when omitted on TOR and excludes special codes and 0-unit courses', async () => {
+      vi.spyOn(service2 as any, 'executeExtraction').mockResolvedValue({
+        detected_document_type: 'TRANSCRIPT_OF_RECORDS',
+        student_name: 'DELA CRUZ, JUAN',
+        general_average: null,
+        grading_legend: {
+          grading_scale: 'NUMERIC_4_POINT',
+          special_codes: { '9.0': 'DROPPED' },
+        },
+        grades: [
+          {
+            subject_code: 'IT 101',
+            subject_name: 'Intro to IT',
+            units: 3,
+            grade: 3.5,
+          },
+          {
+            subject_code: 'GE 101',
+            subject_name: 'Ethics',
+            units: 2,
+            grade: 4.0,
+          },
+          {
+            subject_code: 'PE 101',
+            subject_name: 'Dropped Course',
+            units: 2,
+            grade: 9.0,
+          },
+          {
+            subject_code: 'NSTP 0',
+            subject_name: 'Non-credit Orientation',
+            units: 0,
+            grade: 1.0,
+          },
+        ],
+      } as any);
+
+      const result = await service2.extractData(
+        {
+          buffer: Buffer.from('pdf'),
+          mimeType: 'application/pdf',
+          fileName: 'tor.pdf',
+        },
+        'TOR',
+      );
+
+      // (3*3.5 + 2*4.0) / (3 + 2) = 18.5 / 5 = 3.7
+      expect(result.general_average).toBe(3.7);
+    });
+  });
 });

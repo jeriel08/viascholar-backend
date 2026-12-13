@@ -45,6 +45,7 @@ interface AuthenticatedRequest {
   user: {
     user_id: number;
     role: string;
+    scholar_profile?: { profile_id?: number } | null;
     [key: string]: unknown;
   };
 }
@@ -190,7 +191,11 @@ export class DocumentsController {
     @Request() req: AuthenticatedRequest,
     @Query('document_type') documentType?: string,
   ) {
-    return this.storageService.getMyDocuments(req.user.user_id, documentType);
+    return this.storageService.getMyDocuments(
+      req.user.user_id,
+      documentType,
+      req.user.scholar_profile?.profile_id,
+    );
   }
 
   @Get('grade-reports/me')

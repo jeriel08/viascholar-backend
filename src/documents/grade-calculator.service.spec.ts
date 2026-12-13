@@ -394,7 +394,7 @@ describe('GradeCalculatorService direct unit tests', () => {
       expect(failScore).toBeGreaterThanOrEqual(0);
     });
 
-    it('maps the direct 4-point scale to the 100/75/failing bands', () => {
+    it('maps the direct 4-point scale using UM piecewise conversion bands', () => {
       const service = makeService();
       const config = {
         highest_grade: 4.0,
@@ -404,7 +404,15 @@ describe('GradeCalculatorService direct unit tests', () => {
       } as unknown as SchoolGradingSystem;
 
       expect(service.normalizeGwaToPercentage(4.0, config)).toBe(100);
-      expect(service.normalizeGwaToPercentage(3.0, config)).toBe(87.5);
+      expect(service.normalizeGwaToPercentage(3.75, config)).toBe(95);
+      expect(service.normalizeGwaToPercentage(3.5, config)).toBe(90);
+      expect(service.normalizeGwaToPercentage(3.4, config)).toBe(89);
+      expect(service.normalizeGwaToPercentage(3.3, config)).toBe(88);
+      expect(service.normalizeGwaToPercentage(3.23, config)).toBe(87.3);
+      expect(service.normalizeGwaToPercentage(3.2, config)).toBe(87);
+      expect(service.normalizeGwaToPercentage(3.1, config)).toBe(86);
+      expect(service.normalizeGwaToPercentage(3.0, config)).toBe(85);
+      expect(service.normalizeGwaToPercentage(2.0, config)).toBe(75);
       expect(service.normalizeGwaToPercentage(1.5, config)).toBeLessThan(75);
     });
   });

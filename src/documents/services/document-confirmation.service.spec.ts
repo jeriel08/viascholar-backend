@@ -515,6 +515,28 @@ describe('DocumentConfirmationService', () => {
       expect(updateCall.data.confirmed_data.grade_items).toHaveLength(1);
       expect(result.status).toBe('STUDENT_CONFIRMED');
     });
+
+    it('computes unit-weighted general_average from grade_items when confirming a TOR without explicit general_average', async () => {
+      prisma.scholarDocument.findUnique.mockResolvedValue(
+        makeDoc({
+          document_type: 'TOR',
+          label: 'College Transcript of Records (TOR)',
+          extracted_data: {
+            student_name: 'Juan Dela Cruz',
+            detected_document_type: 'TRANSCRIPT_OF_RECORDS',
+            general_average: null,
+          },
+        }),
+      );
+
+      await service.confirmDocument(7, 55, makeConfirmDto());
+
+      const updateCall = prisma.scholarDocument.update.mock.calls[0][0] as {
+        data: { confirmed_data: { general_average?: number } };
+      };
+      // (3 * 1.5 + 2 * 1.75) / (3 + 2) = 8.0 / 5 = 1.6
+      expect(updateCall.data.confirmed_data.general_average).toBe(1.6);
+    });
   });
 
   describe('requestChanges', () => {

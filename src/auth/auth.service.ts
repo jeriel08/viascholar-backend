@@ -86,6 +86,7 @@ export class AuthService {
   private async warmJwtUserCache(
     user: {
       user_id: number;
+      role?: string;
       is_active?: boolean;
       password_hash?: string | null;
       scholar_profile?:
@@ -121,6 +122,7 @@ export class AuthService {
 
     const baselineStatus = user.scholar_profile?.academic_baseline_status;
     if (
+      user.role === 'SCHOLAR' &&
       baselineStatus &&
       [
         'PENDING_SCHOOL_SELECTION',

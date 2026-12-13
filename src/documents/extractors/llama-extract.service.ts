@@ -16,6 +16,10 @@ import {
   OFFICIAL_RECEIPT_DATA_SCHEMA,
   type ExtractedReceiptData,
 } from './receipt-extract.schemas.js';
+import {
+  computeFallbackGeneralAverage,
+  isHighSchoolReportCard,
+} from '../utils/gwa-fallback.util.js';
 
 const DOCUMENT_DATA_SCHEMA = {
   type: 'object',
@@ -698,6 +702,91 @@ STRICT EXTRACTION INSTRUCTIONS:
       normalizedSem = 'Summer';
     }
 
+    const normalizedGrades = (Array.isArray(rawData.grades) ? rawData.grades : [])
+      .filter((g: any) => {
+        const rawName = String(g.subject_name || '').trim();
+        const rawCode = String(g.subject_code || '').trim();
+        const hasName = rawName.length > 0;
+        const hasCode = rawCode.length > 0;
+
+        // Reject structural noise or summary lines that might be misread as subjects
+        const isStructuralNoise =
+          /^(total\s*units|cumulative|semestral|term\s*gpa|nothing\s*follows|entrance\s*credentials|academic\s*entrance)/i.test(
+            rawName || rawCode,
+          );
+
+        return (hasName || hasCode) && g.grade != null && !isStructuralNoise;
+      })
+      .map((g: any) => {
+        let code = String(g.subject_code || '').trim();
+        let name = String(g.subject_name || '').trim();
+
+        if (!code && name) {
+          const match = name.match(/^([A-Z0-9_-]+\s*\d+[a-z]?)\s+(.*)$/i);
+          if (match) {
+            code = match[1].trim();
+            name = match[2].trim();
+          }
+        }
+
+        if (!name && code) {
+          const match = code.match(/^([A-Z0-9_-]+\s*\d+[a-z]?)\s+(.*)$/i);
+          if (match) {
+            code = match[1].trim();
+            name = match[2].trim();
+          } else {
+            name = code;
+          }
+        }
+
+        const hasExplicitUnits =
+          g.units != null && String(g.units).trim() !== '';
+        const rawUnits = Number(g.units);
+        const units =
+          hasExplicitUnits && !isNaN(rawUnits) && rawUnits >= 0
+            ? rawUnits
+            : rawData.detected_document_type === 'FORM_138'
+              ? 1.0
+              : 3.0;
+
+        return {
+          ...g,
+          subject_code: code,
+          subject_name: name,
+          units,
+          grade: Number(g.grade),
+        };
+      });
+
+    const isForm138 = isHighSchoolReportCard(
+      documentType,
+      rawData.detected_document_type,
+    );
+    const rawGa = Number(rawData.general_average);
+    const firstSemGa = Number(rawData.first_sem_average);
+    const secondSemGa = Number(rawData.second_sem_average);
+
+    let resolvedGeneralAverage: number | undefined;
+    if (rawData.general_average != null && Number.isFinite(rawGa) && rawGa > 0) {
+      resolvedGeneralAverage = rawGa;
+    } else if (
+      isForm138 &&
+      rawData.first_sem_average != null &&
+      rawData.second_sem_average != null &&
+      Number.isFinite(firstSemGa) &&
+      firstSemGa > 0 &&
+      Number.isFinite(secondSemGa) &&
+      secondSemGa > 0
+    ) {
+      resolvedGeneralAverage = Number(((firstSemGa + secondSemGa) / 2).toFixed(2));
+    } else {
+      resolvedGeneralAverage = computeFallbackGeneralAverage({
+        grades: normalizedGrades,
+        isForm138,
+        gradingLegend: rawData.grading_legend ?? null,
+      });
+    }
+
     return {
       detected_document_type: rawData.detected_document_type,
       student_name: rawData.student_name,
@@ -708,65 +797,13 @@ STRICT EXTRACTION INSTRUCTIONS:
       grade_level: rawData.grade_level,
       section: rawData.section,
       has_signature: rawData.has_signature,
-      general_average: rawData.general_average,
+      general_average: resolvedGeneralAverage ?? rawData.general_average,
       academic_year: normalizedAy,
       semester: normalizedSem,
       term: rawData.term,
       first_sem_average: rawData.first_sem_average,
       second_sem_average: rawData.second_sem_average,
-      grades: (Array.isArray(rawData.grades) ? rawData.grades : [])
-        .filter((g: any) => {
-          const rawName = String(g.subject_name || '').trim();
-          const rawCode = String(g.subject_code || '').trim();
-          const hasName = rawName.length > 0;
-          const hasCode = rawCode.length > 0;
-
-          // Reject structural noise or summary lines that might be misread as subjects
-          const isStructuralNoise =
-            /^(total\s*units|cumulative|semestral|term\s*gpa|nothing\s*follows|entrance\s*credentials|academic\s*entrance)/i.test(
-              rawName || rawCode,
-            );
-
-          return (hasName || hasCode) && g.grade != null && !isStructuralNoise;
-        })
-        .map((g: any) => {
-          let code = String(g.subject_code || '').trim();
-          let name = String(g.subject_name || '').trim();
-
-          if (!code && name) {
-            const match = name.match(/^([A-Z0-9_-]+\s*\d+[a-z]?)\s+(.*)$/i);
-            if (match) {
-              code = match[1].trim();
-              name = match[2].trim();
-            }
-          }
-
-          if (!name && code) {
-            const match = code.match(/^([A-Z0-9_-]+\s*\d+[a-z]?)\s+(.*)$/i);
-            if (match) {
-              code = match[1].trim();
-              name = match[2].trim();
-            } else {
-              name = code;
-            }
-          }
-
-          const rawUnits = Number(g.units);
-          const units =
-            !isNaN(rawUnits) && rawUnits > 0
-              ? rawUnits
-              : rawData.detected_document_type === 'FORM_138'
-                ? 1.0
-                : 3.0;
-
-          return {
-            ...g,
-            subject_code: code,
-            subject_name: name,
-            units,
-            grade: Number(g.grade),
-          };
-        }),
+      grades: normalizedGrades,
       grading_legend: rawData.grading_legend ?? null,
     };
   }

@@ -218,10 +218,21 @@ export class GradeCalculatorService {
       const score = 75 - ((gwa - passing) / failRange) * 25;
       return Number(Math.min(74.99, Math.max(0, score)).toFixed(2));
     } else {
-      // Direct 4-point scale (e.g. UM: 4.00 = 100%, 2.00 = 75%, 1.00 = 50%)
+      // Direct 4-point scale (e.g. UM: 2.00 = 75%, 3.00 = 85%, 3.50 = 90%, 4.00 = 100%)
       if (gwa >= highest) return 100.0;
-      if (gwa >= passing) {
-        const score = 75 + ((gwa - passing) / (highest - passing)) * 25;
+      const pivot = passing + 1.5;
+      if (highest > pivot) {
+        if (gwa >= pivot) {
+          const score = 90 + ((gwa - pivot) / (highest - pivot)) * 10;
+          return Number(Math.min(100, Math.max(90, score)).toFixed(2));
+        }
+        if (gwa >= passing) {
+          const score = 75 + ((gwa - passing) / (pivot - passing)) * 15;
+          return Number(Math.min(90, Math.max(75, score)).toFixed(2));
+        }
+      } else if (gwa >= passing) {
+        const span = highest - passing || 1.0;
+        const score = 75 + ((gwa - passing) / span) * 25;
         return Number(Math.min(100, Math.max(75, score)).toFixed(2));
       }
       const failRange = Math.abs(passing - failing) || 1.0;
