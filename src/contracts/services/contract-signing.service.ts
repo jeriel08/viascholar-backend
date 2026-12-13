@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   Injectable,
+  Logger,
   NotFoundException,
   Optional,
 } from '@nestjs/common';
@@ -26,6 +27,7 @@ export interface SignContractOptions {
 
 @Injectable()
 export class ContractSigningService {
+  private readonly logger = new Logger(ContractSigningService.name);
   private frontendUrl: string;
 
   constructor(
@@ -126,13 +128,7 @@ export class ContractSigningService {
     };
   }
 
-  // Student signs pending contract with e-signature, PDF stamping, QR code & audit certificate
-  async signContract(
-    userId: number,
-    contractId: number,
-    options: SignContractOptions,
-  ) {
-    // 1. Resolve signature image buffer from uploaded file or base64 canvas data
+  private resolveSignatureBuffer(options: SignContractOptions): Buffer {
     let sigBuffer: Buffer | null = null;
 
     if (options.signatureBuffer && options.signatureBuffer.length > 0) {
@@ -151,7 +147,13 @@ export class ContractSigningService {
       );
     }
 
-    // 2. Verify contract ownership and status
+    return sigBuffer;
+  }
+
+  private async loadPendingContractForUser(
+    userId: number,
+    contractId: number,
+  ) {
     const contract = await this.prisma.contract.findUnique({
       where: { contract_id: contractId },
       include: {
@@ -161,11 +163,7 @@ export class ContractSigningService {
       },
     });
 
-    if (!contract) {
-      throw new NotFoundException(`Contract ID ${contractId} not found.`);
-    }
-
-    if (contract.scholar_profile.user_id !== userId) {
+    if (!contract || contract.scholar_profile.user_id !== userId) {
       throw new NotFoundException(`Contract ID ${contractId} not found.`);
     }
 
@@ -179,11 +177,43 @@ export class ContractSigningService {
       );
     }
 
+    return contract;
+  }
+
+  private async fetchSignatureBuffer(
+    url?: string | null,
+  ): Promise<Buffer | undefined> {
+    if (!url) return undefined;
+    try {
+      const res = await fetch(url);
+      if (!res.ok) {
+        this.logger.warn(
+          `Failed to fetch grantor signature (${res.status} ${res.statusText}) from ${url}`,
+        );
+        return undefined;
+      }
+      const arr = await res.arrayBuffer();
+      const buf = Buffer.from(arr);
+      return buf.length > 0 ? buf : undefined;
+    } catch (err) {
+      this.logger.warn(
+        `Error fetching grantor signature from ${url}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return undefined;
+    }
+  }
+
+  private async buildStampParams(
+    contract: Awaited<
+      ReturnType<ContractSigningService['loadPendingContractForUser']>
+    >,
+    sigBuffer: Buffer,
+    signedAt: Date,
+    options: SignContractOptions,
+  ) {
     const studentName =
       `${contract.scholar_profile.first_name} ${contract.scholar_profile.last_name}`.trim() ||
       'Scholar';
-    const signedAt = new Date();
-
     const baseEffectiveYear = (
       contract.effective_date ? new Date(contract.effective_date) : new Date()
     ).getFullYear();
@@ -191,29 +221,91 @@ export class ContractSigningService {
       contract.effective_date && contract.expiry_date
         ? `A.Y. ${new Date(contract.effective_date).getFullYear()}-${new Date(contract.expiry_date).getFullYear()}`
         : `A.Y. ${baseEffectiveYear}-${baseEffectiveYear + 4}`;
+    const grantorSignatureBuffer = await this.fetchSignatureBuffer(
+      contract.grantor_signature_url,
+    );
+
+    return {
+      studentName,
+      stampParams: {
+        signatureBuffer: sigBuffer,
+        studentName,
+        studentEmail: contract.scholar_profile?.user?.email,
+        phoneNumber: contract.scholar_profile?.phone_number || undefined,
+        address: contract.scholar_profile?.student_address || undefined,
+        studentNumber: contract.scholar_profile?.student_number || undefined,
+        schoolName: contract.scholar_profile?.school_name || undefined,
+        schoolAddress: contract.scholar_profile?.school_address || undefined,
+        courseName: contract.scholar_profile?.course_of_study || undefined,
+        termYear,
+        scholarshipName:
+          contract.scholar_profile?.scholarship_track ||
+          'Francisco & Laureanne Lorenzo Scholarship Program (FLLSP)',
+        contractNumber: contract.contract_number,
+        effectiveDate: contract.effective_date || undefined,
+        signedAt,
+        signerIp: options.signerIp,
+        signerUserAgent: options.signerUserAgent,
+        verificationBaseUrl: `${this.frontendUrl}/verify/contract`,
+        grantorName: contract.grantor_name || undefined,
+        grantorSignatureBuffer,
+        grantorSignedAt:
+          contract.grantor_signed_at || contract.effective_date || undefined,
+      },
+    };
+  }
+
+  // Generate an in-memory stamped PDF preview without persisting, uploading, or promoting role
+  async previewSignedContract(
+    userId: number,
+    contractId: number,
+    options: SignContractOptions,
+  ): Promise<{ preview_pdf_base64: string; contract_number: string }> {
+    const sigBuffer = this.resolveSignatureBuffer(options);
+    const contract = await this.loadPendingContractForUser(userId, contractId);
+    const { stampParams } = await this.buildStampParams(
+      contract,
+      sigBuffer,
+      new Date(),
+      options,
+    );
+
+    let stampResult;
+    try {
+      stampResult = await this.pdfStamperService.stampContract(stampParams);
+    } catch {
+      throw new BadRequestException(
+        'Unsupported signature image format. Please draw your signature or upload a valid PNG/JPG image.',
+      );
+    }
+
+    return {
+      preview_pdf_base64: stampResult.stampedPdfBuffer.toString('base64'),
+      contract_number: contract.contract_number,
+    };
+  }
+
+  // Student signs pending contract with e-signature, PDF stamping, QR code & audit certificate
+  async signContract(
+    userId: number,
+    contractId: number,
+    options: SignContractOptions,
+  ) {
+    // 1. Resolve signature image buffer from uploaded file or base64 canvas data
+    const sigBuffer = this.resolveSignatureBuffer(options);
+
+    // 2. Verify contract ownership and status
+    const contract = await this.loadPendingContractForUser(userId, contractId);
+    const signedAt = new Date();
+    const { studentName, stampParams } = await this.buildStampParams(
+      contract,
+      sigBuffer,
+      signedAt,
+      options,
+    );
 
     // 3. Stamp Signature, Metadata, Verification QR Code, and Audit Certificate onto PDF
-    const stampResult = await this.pdfStamperService.stampContract({
-      signatureBuffer: sigBuffer,
-      studentName,
-      studentEmail: contract.scholar_profile?.user?.email,
-      phoneNumber: contract.scholar_profile?.phone_number || undefined,
-      address: contract.scholar_profile?.student_address || undefined,
-      studentNumber: contract.scholar_profile?.student_number || undefined,
-      schoolName: contract.scholar_profile?.school_name || undefined,
-      schoolAddress: contract.scholar_profile?.school_address || undefined,
-      courseName: contract.scholar_profile?.course_of_study || undefined,
-      termYear,
-      scholarshipName:
-        contract.scholar_profile?.scholarship_track ||
-        'Francisco & Laureanne Lorenzo Scholarship Program (FLLSP)',
-      contractNumber: contract.contract_number,
-      effectiveDate: contract.effective_date || undefined,
-      signedAt,
-      signerIp: options.signerIp,
-      signerUserAgent: options.signerUserAgent,
-      verificationBaseUrl: `${this.frontendUrl}/verify/contract`,
-    });
+    const stampResult = await this.pdfStamperService.stampContract(stampParams);
 
     // 4. Upload Signature Image and Executed Signed PDF to Cloudinary
     const [sigUpload, pdfUpload] = await Promise.all([

@@ -24,6 +24,10 @@ const createPrismaMock = () => ({
   scholarProfile: {
     findUnique: vi.fn(),
   },
+  employee: {
+    findUnique: vi.fn(),
+    update: vi.fn(),
+  },
   contract: {
     findUnique: vi.fn(),
     create: vi.fn(),
@@ -115,6 +119,22 @@ describe('ContractsService', () => {
     notifications = createNotificationsMock();
 
     prisma.scholarProfile.findUnique.mockResolvedValue(makeScholar());
+    prisma.employee.findUnique.mockResolvedValue({
+      employee_id: 5,
+      user_id: 7,
+      first_name: 'Francisco',
+      last_name: 'Lorenzo',
+      suffix: null,
+      signature_url: null,
+    });
+    prisma.employee.update.mockResolvedValue({
+      employee_id: 5,
+      user_id: 7,
+      first_name: 'Francisco',
+      last_name: 'Lorenzo',
+      suffix: null,
+      signature_url: 'https://cdn.test/grantor-sig.png',
+    });
     prisma.contract.create.mockResolvedValue(makeContract());
     prisma.contract.findMany.mockResolvedValue([makeContract()]);
     prisma.contract.findUnique.mockResolvedValue(
@@ -298,6 +318,131 @@ describe('ContractsService', () => {
 
       expect(mail.sendContractReadyToSign).not.toHaveBeenCalled();
     });
+
+    it('uploads new grantor signature, saves it on employee profile, and stamps grantor name', async () => {
+      cloudinary.uploadBuffer
+        .mockResolvedValueOnce({ secure_url: 'https://cdn.test/grantor-sig.png' })
+        .mockResolvedValueOnce({ secure_url: 'https://cdn.test/draft.pdf' });
+
+      await service.createContract(7, {
+        ...createDto,
+        grantor_signature_base64: 'data:image/png;base64,aGVsbG8=',
+        save_signature: true,
+      });
+
+      expect(cloudinary.uploadBuffer).toHaveBeenNthCalledWith(
+        1,
+        expect.any(Buffer),
+        'viascholar/grantor-signatures',
+        stringMatching(/^grantor_sig_7_\d+$/),
+        'image',
+      );
+      expect(prisma.employee.update).toHaveBeenCalledWith({
+        where: { employee_id: 5 },
+        data: { signature_url: 'https://cdn.test/grantor-sig.png' },
+      });
+      expect(pdfStamper.generateUnsignedDraft).toHaveBeenCalledWith(
+        objectMatching({
+          grantorName: 'Francisco Lorenzo',
+          grantorSignatureBuffer: expect.any(Buffer),
+        }),
+      );
+      expect(prisma.contract.create).toHaveBeenCalledWith({
+        data: objectMatching({
+          issued_by_user_id: 7,
+          grantor_name: 'Francisco Lorenzo',
+          grantor_signature_url: 'https://cdn.test/grantor-sig.png',
+          grantor_signed_at: anyArg(Date),
+        }),
+      });
+    });
+
+    it('reuses saved employee signature when use_saved_signature is enabled', async () => {
+      prisma.employee.findUnique.mockResolvedValue({
+        employee_id: 5,
+        user_id: 7,
+        first_name: 'Francisco',
+        last_name: 'Lorenzo',
+        suffix: null,
+        signature_url: 'https://cdn.test/saved-sig.png',
+      });
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+        ok: true,
+        arrayBuffer: async () => Uint8Array.from([1, 2, 3]).buffer,
+      } as Response);
+
+      try {
+        await service.createContract(7, {
+          ...createDto,
+          use_saved_signature: true,
+        });
+
+        expect(fetchSpy).toHaveBeenCalledWith('https://cdn.test/saved-sig.png');
+        expect(pdfStamper.generateUnsignedDraft).toHaveBeenCalledWith(
+          objectMatching({
+            grantorName: 'Francisco Lorenzo',
+            grantorSignatureBuffer: expect.any(Buffer),
+          }),
+        );
+        expect(prisma.contract.create).toHaveBeenCalledWith({
+          data: objectMatching({
+            grantor_signature_url: 'https://cdn.test/saved-sig.png',
+          }),
+        });
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+  });
+
+  describe('grantor signature profile endpoints', () => {
+    it('returns the grantor name and saved signature url', async () => {
+      prisma.employee.findUnique.mockResolvedValue({
+        first_name: 'Francisco',
+        last_name: 'Lorenzo',
+        suffix: 'Jr.',
+        signature_url: 'https://cdn.test/saved-sig.png',
+      });
+
+      const result = await service.getMyGrantorSignature(7);
+
+      expect(result).toEqual({
+        grantor_name: 'Francisco Lorenzo Jr.',
+        signature_url: 'https://cdn.test/saved-sig.png',
+      });
+    });
+
+    it('uploads and saves a new grantor signature on the employee profile', async () => {
+      cloudinary.uploadBuffer.mockResolvedValueOnce({
+        secure_url: 'https://cdn.test/grantor-sig.png',
+      });
+
+      const result = await service.saveMyGrantorSignature(7, {
+        signatureBase64: 'data:image/png;base64,aGVsbG8=',
+      });
+
+      expect(prisma.employee.update).toHaveBeenCalledWith({
+        where: { employee_id: 5 },
+        data: { signature_url: 'https://cdn.test/grantor-sig.png' },
+      });
+      expect(result).toEqual({
+        grantor_name: 'Francisco Lorenzo',
+        signature_url: 'https://cdn.test/grantor-sig.png',
+      });
+    });
+
+    it('clears the saved grantor signature on delete', async () => {
+      const result = await service.deleteMyGrantorSignature(7);
+
+      expect(prisma.employee.update).toHaveBeenCalledWith({
+        where: { employee_id: 5 },
+        data: { signature_url: null },
+      });
+      expect(result).toEqual({
+        grantor_name: 'Francisco Lorenzo',
+        signature_url: null,
+      });
+    });
   });
 
   describe('findAll', () => {
@@ -400,6 +545,7 @@ describe('ContractsService', () => {
         scholarship_track: 'Academic Track',
         effective_date: anyArg(Date),
         signed_at: anyArg(Date),
+        grantor_name: 'FLLSP Scholarship Committee',
         document_hash: 'd'.repeat(64),
         signed_document_url: 'https://cdn.test/signed.pdf',
       });

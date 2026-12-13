@@ -1,11 +1,13 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   ParseIntPipe,
   Patch,
   Post,
+  Put,
   Query,
   Request,
   UploadedFile,
@@ -39,11 +41,64 @@ export class ContractsController {
   @ApiBearerAuth()
   @UseGuards(AuthGuard('jwt'), RolesGuard)
   @Roles(Role.ADMIN, Role.GRANTOR)
+  @UseInterceptors(FileInterceptor('signature'))
+  @ApiConsumes('multipart/form-data', 'application/json')
   @ApiOperation({
     summary: 'Create a pending contract for an approved scholar (Staff only)',
   })
-  create(@Request() req, @Body() dto: CreateContractDto) {
-    return this.contractsService.createContract(req.user.user_id, dto);
+  create(
+    @Request() req,
+    @Body() dto: CreateContractDto,
+    @UploadedFile() file?: Express.Multer.File,
+  ) {
+    return this.contractsService.createContract(
+      req.user.user_id,
+      dto,
+      file?.buffer,
+    );
+  }
+
+  @Get('grantor-signature/me')
+  @ApiBearerAuth()
+  @UseGuards(AuthGuard('jwt'), RolesGuard)
+  @Roles(Role.ADMIN, Role.GRANTOR)
+  @ApiOperation({
+    summary:
+      'Retrieve current issuing grantor name and saved e-signature profile URL',
+  })
+  getMyGrantorSignature(@Request() req) {
+    return this.contractsService.getMyGrantorSignature(req.user.user_id);
+  }
+
+  @Put('grantor-signature/me')
+  @ApiBearerAuth()
+  @UseGuards(AuthGuard('jwt'), RolesGuard)
+  @Roles(Role.ADMIN, Role.GRANTOR)
+  @UseInterceptors(FileInterceptor('signature'))
+  @ApiConsumes('multipart/form-data', 'application/json')
+  @ApiOperation({
+    summary: 'Save or replace current grantor e-signature on employee profile',
+  })
+  saveMyGrantorSignature(
+    @Request() req,
+    @UploadedFile() file?: Express.Multer.File,
+    @Body() dto?: SignContractDto,
+  ) {
+    return this.contractsService.saveMyGrantorSignature(req.user.user_id, {
+      signatureBuffer: file?.buffer,
+      signatureBase64: dto?.signature_base64,
+    });
+  }
+
+  @Delete('grantor-signature/me')
+  @ApiBearerAuth()
+  @UseGuards(AuthGuard('jwt'), RolesGuard)
+  @Roles(Role.ADMIN, Role.GRANTOR)
+  @ApiOperation({
+    summary: 'Remove saved grantor e-signature from employee profile',
+  })
+  deleteMyGrantorSignature(@Request() req) {
+    return this.contractsService.deleteMyGrantorSignature(req.user.user_id);
   }
 
   @Get('me')
@@ -93,6 +148,54 @@ export class ContractsController {
       id,
       dto,
     );
+  }
+
+  @Post(':id/preview-signed')
+  @ApiBearerAuth()
+  @UseGuards(AuthGuard('jwt'), RolesGuard)
+  @Roles(Role.APPLICANT, Role.SCHOLAR)
+  @UseInterceptors(FileInterceptor('signature'))
+  @ApiConsumes('multipart/form-data', 'application/json')
+  @ApiBody({
+    description:
+      'Generate a signed PDF preview without finalizing signature submission',
+    schema: {
+      type: 'object',
+      properties: {
+        signature: {
+          type: 'string',
+          format: 'binary',
+          description: 'Signature PNG/JPG file (multipart)',
+        },
+        signature_base64: {
+          type: 'string',
+          description: 'Base64 data URL from signature canvas pad',
+        },
+      },
+    },
+  })
+  @ApiOperation({
+    summary:
+      'Preview full stamped signed scholarship contract PDF before confirming submission (Student only)',
+  })
+  previewSigned(
+    @Request() req,
+    @Param('id', ParseIntPipe) id: number,
+    @UploadedFile() file?: Express.Multer.File,
+    @Body() dto?: SignContractDto,
+  ) {
+    const signerIp =
+      (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() ||
+      req.socket?.remoteAddress ||
+      req.ip;
+    const signerUserAgent = req.headers['user-agent'] as string;
+
+    return this.contractsService.previewSignedContract(req.user.user_id, id, {
+      signatureBuffer: file?.buffer,
+      signatureBase64: dto?.signature_base64,
+      signerIp,
+      signerUserAgent,
+    });
   }
 
   @Patch(':id/sign')

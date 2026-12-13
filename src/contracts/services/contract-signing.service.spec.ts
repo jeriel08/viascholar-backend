@@ -469,4 +469,103 @@ describe('ContractSigningService', () => {
       expect(mail.sendContractSignedStudent).not.toHaveBeenCalled();
     });
   });
+
+  describe('previewSignedContract', () => {
+    it('returns a stamped base64 PDF without persisting changes, uploading files, or promoting the user', async () => {
+      const result = await service.previewSignedContract(7, 77, {
+        signatureBase64: 'data:image/png;base64,aGVsbG8=',
+        signerIp: '127.0.0.1',
+        signerUserAgent: 'Vitest',
+      });
+
+      expect(pdfStamper.stampContract).toHaveBeenCalledWith(
+        objectMatching({
+          contractNumber: 'CTX-001',
+          studentName: 'Juan Dela Cruz',
+          signerIp: '127.0.0.1',
+        }),
+      );
+      expect(result).toEqual({
+        preview_pdf_base64: Buffer.from('pdf-bytes').toString('base64'),
+        contract_number: 'CTX-001',
+      });
+      expect(cloudinary.uploadBuffer).not.toHaveBeenCalled();
+      expect(prisma.contract.update).not.toHaveBeenCalled();
+      expect(prisma.user.updateMany).not.toHaveBeenCalled();
+      expect(mail.sendContractSignedStudent).not.toHaveBeenCalled();
+      expect(events.emitToUser).not.toHaveBeenCalled();
+    });
+
+    it('passes grantorName, grantorSignedAt, and fetched grantorSignatureBuffer during preview and sign', async () => {
+      prisma.contract.findUnique.mockResolvedValue(
+        makeContract({
+          grantor_name: 'Francisco Lorenzo',
+          grantor_signature_url: 'https://cdn.test/grantor-sig.png',
+          grantor_signed_at: new Date('2026-08-01T00:00:00.000Z'),
+        }),
+      );
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+        ok: true,
+        arrayBuffer: async () => Uint8Array.from([9, 8, 7]).buffer,
+      } as Response);
+
+      try {
+        await service.previewSignedContract(7, 77, {
+          signatureBuffer: Buffer.from('student-sig'),
+        });
+        expect(pdfStamper.stampContract).toHaveBeenCalledWith(
+          objectMatching({
+            grantorName: 'Francisco Lorenzo',
+            grantorSignatureBuffer: Buffer.from([9, 8, 7]),
+            grantorSignedAt: new Date('2026-08-01T00:00:00.000Z'),
+          }),
+        );
+
+        await service.signContract(7, 77, {
+          signatureBuffer: Buffer.from('student-sig'),
+        });
+        expect(pdfStamper.stampContract).toHaveBeenLastCalledWith(
+          objectMatching({
+            grantorName: 'Francisco Lorenzo',
+            grantorSignatureBuffer: Buffer.from([9, 8, 7]),
+            grantorSignedAt: new Date('2026-08-01T00:00:00.000Z'),
+          }),
+        );
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
+    it('throws BadRequestException when the signature is missing', async () => {
+      await expect(service.previewSignedContract(7, 77, {})).rejects.toThrow(
+        BadRequestException,
+      );
+    });
+
+    it('throws BadRequestException for an unsupported signature image format', async () => {
+      pdfStamper.stampContract.mockRejectedValue(new Error('Invalid PNG'));
+
+      await expect(
+        service.previewSignedContract(7, 77, {
+          signatureBuffer: Buffer.from('not-an-image'),
+        }),
+      ).rejects.toThrow(
+        new BadRequestException(
+          'Unsupported signature image format. Please draw your signature or upload a valid PNG/JPG image.',
+        ),
+      );
+    });
+
+    it('throws BadRequestException when the contract is already signed', async () => {
+      prisma.contract.findUnique.mockResolvedValue(
+        makeContract({ status: 'SIGNED' }),
+      );
+
+      await expect(
+        service.previewSignedContract(7, 77, {
+          signatureBuffer: Buffer.from('sig'),
+        }),
+      ).rejects.toThrow('This contract has already been signed.');
+    });
+  });
 });

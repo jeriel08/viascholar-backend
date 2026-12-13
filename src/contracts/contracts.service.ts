@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -22,6 +23,8 @@ export type { SignContractOptions };
 
 @Injectable()
 export class ContractsService {
+  private readonly logger = new Logger(ContractsService.name);
+
   constructor(
     private prisma: PrismaService,
     private auditService: AuditService,
@@ -33,8 +36,136 @@ export class ContractsService {
     private notificationsService: NotificationsService,
   ) {}
 
+  private formatEmployeeName(
+    emp?: {
+      first_name?: string | null;
+      last_name?: string | null;
+      suffix?: string | null;
+    } | null,
+  ): string | undefined {
+    if (!emp) return undefined;
+    const full = [emp.first_name, emp.last_name, emp.suffix]
+      .map((part) => part?.trim())
+      .filter(Boolean)
+      .join(' ');
+    return full || undefined;
+  }
+
+  private decodeSignatureInput(
+    signatureBuffer?: Buffer,
+    signatureBase64?: string,
+  ): Buffer | undefined {
+    if (signatureBuffer && signatureBuffer.length > 0) {
+      return signatureBuffer;
+    }
+    if (signatureBase64) {
+      const cleanBase64 = signatureBase64.replace(
+        /^data:image\/\w+;base64,/,
+        '',
+      );
+      const decoded = Buffer.from(cleanBase64, 'base64');
+      if (decoded.length > 0) {
+        return decoded;
+      }
+    }
+    return undefined;
+  }
+
+  private async fetchImageBuffer(url?: string | null): Promise<Buffer | undefined> {
+    if (!url) return undefined;
+    try {
+      const res = await fetch(url);
+      if (!res.ok) {
+        this.logger.warn(
+          `Failed to fetch saved signature image (${res.status} ${res.statusText}) from ${url}`,
+        );
+        return undefined;
+      }
+      const arr = await res.arrayBuffer();
+      const buf = Buffer.from(arr);
+      return buf.length > 0 ? buf : undefined;
+    } catch (err) {
+      this.logger.warn(
+        `Error fetching saved signature image from ${url}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return undefined;
+    }
+  }
+
+  async getMyGrantorSignature(actorUserId: number) {
+    const employee = await this.prisma.employee.findUnique({
+      where: { user_id: actorUserId },
+    });
+    return {
+      grantor_name:
+        this.formatEmployeeName(employee) || 'FLLSP Scholarship Committee',
+      signature_url: employee?.signature_url ?? null,
+    };
+  }
+
+  async saveMyGrantorSignature(
+    actorUserId: number,
+    options: { signatureBuffer?: Buffer; signatureBase64?: string },
+  ) {
+    const sigBuffer = this.decodeSignatureInput(
+      options.signatureBuffer,
+      options.signatureBase64,
+    );
+    if (!sigBuffer) {
+      throw new BadRequestException(
+        'A valid signature image (uploaded file or signature_base64) is required.',
+      );
+    }
+
+    const employee = await this.prisma.employee.findUnique({
+      where: { user_id: actorUserId },
+    });
+    if (!employee) {
+      throw new NotFoundException('Employee profile not found.');
+    }
+
+    const upload = await this.cloudinaryService.uploadBuffer(
+      sigBuffer,
+      'viascholar/grantor-signatures',
+      `grantor_sig_${actorUserId}_${Date.now()}`,
+      'image',
+    );
+
+    const updated = await this.prisma.employee.update({
+      where: { employee_id: employee.employee_id },
+      data: { signature_url: upload.secure_url },
+    });
+
+    return {
+      grantor_name:
+        this.formatEmployeeName(updated) || 'FLLSP Scholarship Committee',
+      signature_url: updated.signature_url ?? upload.secure_url,
+    };
+  }
+
+  async deleteMyGrantorSignature(actorUserId: number) {
+    const employee = await this.prisma.employee.findUnique({
+      where: { user_id: actorUserId },
+    });
+    if (employee) {
+      await this.prisma.employee.update({
+        where: { employee_id: employee.employee_id },
+        data: { signature_url: null },
+      });
+    }
+    return {
+      grantor_name:
+        this.formatEmployeeName(employee) || 'FLLSP Scholarship Committee',
+      signature_url: null,
+    };
+  }
+
   // 1. Staff creates a pending contract for a scholar with an approved application
-  async createContract(actorUserId: number, dto: CreateContractDto) {
+  async createContract(
+    actorUserId: number,
+    dto: CreateContractDto,
+    signatureFile?: Buffer,
+  ) {
     const scholar = await this.prisma.scholarProfile.findUnique({
       where: { profile_id: dto.scholar_profile_id },
       include: {
@@ -56,6 +187,45 @@ export class ContractsService {
       );
     }
 
+    const issuer = await this.prisma.employee.findUnique({
+      where: { user_id: actorUserId },
+    });
+    const grantorName =
+      this.formatEmployeeName(issuer) || 'FLLSP SCHOLARSHIP COMMITTEE';
+
+    const incomingSigBuffer = this.decodeSignatureInput(
+      signatureFile,
+      dto.grantor_signature_base64,
+    );
+    let grantorSigBuffer: Buffer | undefined;
+    let grantorSignatureUrl: string | undefined;
+    let grantorSignedAt: Date | undefined;
+
+    if (incomingSigBuffer) {
+      grantorSigBuffer = incomingSigBuffer;
+      const sigUpload = await this.cloudinaryService.uploadBuffer(
+        incomingSigBuffer,
+        'viascholar/grantor-signatures',
+        `grantor_sig_${actorUserId}_${Date.now()}`,
+        'image',
+      );
+      grantorSignatureUrl = sigUpload.secure_url;
+      grantorSignedAt = new Date();
+
+      if (dto.save_signature !== false && issuer) {
+        await this.prisma.employee.update({
+          where: { employee_id: issuer.employee_id },
+          data: { signature_url: grantorSignatureUrl },
+        });
+      }
+    } else if (dto.use_saved_signature !== false && issuer?.signature_url) {
+      grantorSigBuffer = await this.fetchImageBuffer(issuer.signature_url);
+      if (grantorSigBuffer) {
+        grantorSignatureUrl = issuer.signature_url;
+        grantorSignedAt = new Date();
+      }
+    }
+
     const studentEmail = scholar.user?.email;
     const studentName =
       `${scholar.first_name} ${scholar.last_name}`.trim() || 'Student';
@@ -72,25 +242,38 @@ export class ContractsService {
 
     const termYear = `A.Y. ${baseEffective.getFullYear()}-${expiryDate.getFullYear()}`;
 
-    // Auto-generate unsigned draft PDF with pre-filled student details
-    const draftPdfBuffer = await this.pdfStamperService.generateUnsignedDraft({
-      studentName,
-      studentEmail,
-      phoneNumber: scholar.phone_number || undefined,
-      address: scholar.student_address || undefined,
-      studentNumber: scholar.student_number || undefined,
-      schoolName: scholar.school_name || undefined,
-      schoolAddress: scholar.school_address || undefined,
-      courseName: scholar.course_of_study || undefined,
-      termYear,
-      scholarshipName:
-        scholar.scholarship_track ||
-        'Francisco & Laureanne Lorenzo Scholarship Program (FLLSP)',
-      contractNumber: dto.contract_number,
-      effectiveDate,
-    });
+    // Auto-generate draft PDF with pre-filled student details & optional grantor signature
+    let draftPdfBuffer: Buffer;
+    try {
+      draftPdfBuffer = await this.pdfStamperService.generateUnsignedDraft({
+        studentName,
+        studentEmail,
+        phoneNumber: scholar.phone_number || undefined,
+        address: scholar.student_address || undefined,
+        studentNumber: scholar.student_number || undefined,
+        schoolName: scholar.school_name || undefined,
+        schoolAddress: scholar.school_address || undefined,
+        courseName: scholar.course_of_study || undefined,
+        termYear,
+        scholarshipName:
+          scholar.scholarship_track ||
+          'Francisco & Laureanne Lorenzo Scholarship Program (FLLSP)',
+        contractNumber: dto.contract_number,
+        effectiveDate,
+        grantorName,
+        grantorSignatureBuffer: grantorSigBuffer,
+        grantorSignedAt,
+      });
+    } catch {
+      if (grantorSigBuffer) {
+        throw new BadRequestException(
+          'Unsupported grantor signature image format. Please draw your signature or upload a valid PNG/JPG image.',
+        );
+      }
+      throw new BadRequestException('Failed to generate contract draft PDF.');
+    }
 
-    // Upload unsigned preview PDF to Cloudinary
+    // Upload draft PDF to Cloudinary
     const draftUpload = await this.cloudinaryService.uploadBuffer(
       draftPdfBuffer,
       'viascholar/draft-contracts',
@@ -101,6 +284,10 @@ export class ContractsService {
     const contract = await this.prisma.contract.create({
       data: {
         scholar_profile_id: dto.scholar_profile_id,
+        issued_by_user_id: actorUserId,
+        grantor_name: grantorName,
+        grantor_signature_url: grantorSignatureUrl,
+        grantor_signed_at: grantorSignedAt,
         contract_number: dto.contract_number,
         status: 'PENDING',
         effective_date: effectiveDate,
@@ -198,6 +385,19 @@ export class ContractsService {
     );
   }
 
+  // 4a. Generate in-memory signed PDF preview before final confirmation
+  previewSignedContract(
+    userId: number,
+    contractId: number,
+    options: SignContractOptions,
+  ) {
+    return this.contractSigningService.previewSignedContract(
+      userId,
+      contractId,
+      options,
+    );
+  }
+
   // 4. Student signs pending contract with e-signature, PDF stamping, QR code & audit certificate
   signContract(
     userId: number,
@@ -239,6 +439,7 @@ export class ContractsService {
         contract.scholar_profile.scholarship_track || 'General',
       effective_date: contract.effective_date,
       signed_at: contract.signed_at,
+      grantor_name: contract.grantor_name || 'FLLSP Scholarship Committee',
       document_hash: contract.document_hash,
       signed_document_url: contract.signed_document_url,
     };

@@ -67,6 +67,19 @@ describe('PdfStamperService', () => {
       expect(buffer.length).toBeGreaterThan(500);
     });
 
+    it('stamps grantor name and grantor signature when provided', async () => {
+      const buffer = await service.generateUnsignedDraft({
+        ...baseParams,
+        grantorName: 'Francisco Lorenzo',
+        grantorSignatureBuffer: signaturePng(),
+        grantorSignedAt: new Date('2026-08-01T00:00:00.000Z'),
+      });
+
+      expect(Buffer.isBuffer(buffer)).toBe(true);
+      expect(buffer.slice(0, 5).toString('latin1')).toBe('%PDF-');
+      expect(buffer.length).toBeGreaterThan(500);
+    });
+
     it('uses the template PDF file when it exists', async () => {
       // The template asset is committed to the repo at src/assets/templates.
       const buffer = await service.generateUnsignedDraft(baseParams);
@@ -80,6 +93,9 @@ describe('PdfStamperService', () => {
       const result = await service.stampContract({
         ...baseParams,
         signatureBuffer: signaturePng(),
+        grantorName: 'Laureanne Lorenzo',
+        grantorSignatureBuffer: signaturePng(),
+        grantorSignedAt: new Date('2026-08-01T00:00:00.000Z'),
         signedAt: new Date('2026-09-01T00:00:00.000Z'),
         signerIp: '1.2.3.4',
         signerUserAgent: 'TestAgent 1.0',

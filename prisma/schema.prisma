@@ -91,6 +91,7 @@ model User {
   employee         Employee?
   scholar_profile  ScholarProfile?
   signed_contracts          Contract[]      @relation("UserSignedContracts")
+  issued_contracts          Contract[]      @relation("UserIssuedContracts")
   messages_sent             Message[]       @relation("UserSentMessages")
   scholar_conversations     Conversation[]  @relation("ScholarConversations")
   coordinator_conversations Conversation[]  @relation("CoordinatorConversations")
@@ -124,9 +125,10 @@ model Employee {
   title       String? @db.VarChar(150)
   department  String? @db.VarChar(150)
   bio         String? @db.Text
-  avatar_url  String? @db.VarChar(255)
-  banner_url  String? @db.VarChar(255)
-  is_active   Boolean @default(true)
+  avatar_url    String? @db.VarChar(255)
+  banner_url    String? @db.VarChar(255)
+  signature_url String? @db.VarChar(255)
+  is_active     Boolean @default(true)
 
   user User @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
 
@@ -263,24 +265,29 @@ model GradeReport {
 
 model Contract {
   contract_id         Int            @id @default(autoincrement())
-  scholar_profile_id  Int
-  signed_by_user_id   Int?
-  contract_number     String         @db.VarChar(100)
-  document_url        String?        @db.VarChar(255)
-  signed_document_url String?        @db.VarChar(255)
-  signature_url       String?        @db.VarChar(255)
-  certificate_id      String?        @unique @db.VarChar(100)
-  document_hash       String?        @db.VarChar(128)
-  signer_ip           String?        @db.VarChar(100)
-  signer_user_agent   String?        @db.Text
-  status              ContractStatus @default(PENDING)
-  effective_date      DateTime?      @db.Date
-  expiry_date         DateTime?      @db.Date
-  signed_at           DateTime?
-  version             Int            @default(1)
+  scholar_profile_id    Int
+  signed_by_user_id     Int?
+  issued_by_user_id     Int?
+  contract_number       String         @db.VarChar(100)
+  document_url          String?        @db.VarChar(255)
+  signed_document_url   String?        @db.VarChar(255)
+  signature_url         String?        @db.VarChar(255)
+  grantor_name          String?        @db.VarChar(150)
+  grantor_signature_url String?        @db.VarChar(255)
+  grantor_signed_at     DateTime?
+  certificate_id        String?        @unique @db.VarChar(100)
+  document_hash         String?        @db.VarChar(128)
+  signer_ip             String?        @db.VarChar(100)
+  signer_user_agent     String?        @db.Text
+  status                ContractStatus @default(PENDING)
+  effective_date        DateTime?      @db.Date
+  expiry_date           DateTime?      @db.Date
+  signed_at             DateTime?
+  version               Int            @default(1)
 
   scholar_profile ScholarProfile @relation(fields: [scholar_profile_id], references: [profile_id], onDelete: Cascade)
   signed_by_user  User?          @relation("UserSignedContracts", fields: [signed_by_user_id], references: [user_id])
+  issued_by_user  User?          @relation("UserIssuedContracts", fields: [issued_by_user_id], references: [user_id], onDelete: SetNull)
 
   @@map("contracts")
 }

@@ -30,10 +30,14 @@ describe('ContractsController', () => {
   beforeEach(async () => {
     serviceMock = {
       createContract: vi.fn(),
+      getMyGrantorSignature: vi.fn(),
+      saveMyGrantorSignature: vi.fn(),
+      deleteMyGrantorSignature: vi.fn(),
       getMyContracts: vi.fn(),
       verifyContract: vi.fn(),
       findAll: vi.fn(),
       requestContractChanges: vi.fn(),
+      previewSignedContract: vi.fn(),
       signContract: vi.fn(),
     };
 
@@ -54,14 +58,37 @@ describe('ContractsController', () => {
     expect(controller).toBeDefined();
   });
 
-  it('delegates create with the authenticated user', () => {
+  it('delegates create with the authenticated user and optional file buffer', () => {
     const request = makeRequest(2, Role.GRANTOR);
     const dto = { contract_number: 'CTX-001' } as CreateContractDto;
+    const sigFile = { buffer: Buffer.from('grantor-sig') } as Express.Multer.File;
     serviceMock.createContract.mockReturnValue({ contract_id: 77 });
 
-    void controller.create(request, dto);
+    void controller.create(request, dto, sigFile);
 
-    expect(serviceMock.createContract).toHaveBeenCalledWith(2, dto);
+    expect(serviceMock.createContract).toHaveBeenCalledWith(
+      2,
+      dto,
+      sigFile.buffer,
+    );
+  });
+
+  it('delegates grantor signature profile routes with the authenticated user', () => {
+    const request = makeRequest(2, Role.GRANTOR);
+    const sigFile = { buffer: Buffer.from('grantor-sig') } as Express.Multer.File;
+    const dto = { signature_base64: 'base64sig' } as SignContractDto;
+
+    void controller.getMyGrantorSignature(request);
+    expect(serviceMock.getMyGrantorSignature).toHaveBeenCalledWith(2);
+
+    void controller.saveMyGrantorSignature(request, sigFile, dto);
+    expect(serviceMock.saveMyGrantorSignature).toHaveBeenCalledWith(2, {
+      signatureBuffer: sigFile.buffer,
+      signatureBase64: 'base64sig',
+    });
+
+    void controller.deleteMyGrantorSignature(request);
+    expect(serviceMock.deleteMyGrantorSignature).toHaveBeenCalledWith(2);
   });
 
   it('delegates getMyContracts with the authenticated user', () => {
@@ -91,6 +118,33 @@ describe('ContractsController', () => {
     void controller.requestChanges(request, 77, dto);
 
     expect(serviceMock.requestContractChanges).toHaveBeenCalledWith(7, 77, dto);
+  });
+
+  it('delegates previewSigned with the buffer, base64 body, and inferred signer identity', () => {
+    const request = makeRequest(7, Role.APPLICANT, {
+      'x-forwarded-for': '2.3.4.5, 10.0.0.5',
+      'user-agent': 'PreviewAgent 1.0',
+    });
+    const signatureFile = { buffer: Buffer.from('preview-sig') };
+    const dto = { signature_base64: 'base64preview' } as SignContractDto;
+
+    void controller.previewSigned(
+      request,
+      77,
+      signatureFile as Express.Multer.File,
+      dto,
+    );
+
+    expect(serviceMock.previewSignedContract).toHaveBeenCalledWith(
+      7,
+      77,
+      objectMatching({
+        signatureBuffer: expect.any(Buffer),
+        signatureBase64: 'base64preview',
+        signerIp: '2.3.4.5',
+        signerUserAgent: 'PreviewAgent 1.0',
+      }),
+    );
   });
 
   it('delegates sign with the buffer, base64 body, and inferred signer identity', () => {
@@ -145,11 +199,18 @@ describe('ContractsController', () => {
     const rolesFor = (handler: (...args: any[]) => unknown) =>
       Reflect.getMetadata(ROLES_KEY, handler) as Role[] | undefined;
 
-    it('restricts contract creation to admins and grantors', () => {
-      expect(rolesFor(handlerFor('create'))).toEqual([
-        Role.ADMIN,
-        Role.GRANTOR,
-      ]);
+    it('restricts contract creation and grantor signature routes to admins and grantors', () => {
+      for (const name of [
+        'create',
+        'getMyGrantorSignature',
+        'saveMyGrantorSignature',
+        'deleteMyGrantorSignature',
+      ]) {
+        expect(rolesFor(handlerFor(name))).toEqual([
+          Role.ADMIN,
+          Role.GRANTOR,
+        ]);
+      }
     });
 
     it('restricts contract listing to staff roles', () => {
@@ -160,8 +221,13 @@ describe('ContractsController', () => {
       ]);
     });
 
-    it('restricts request-changes and sign to applicants and scholars', () => {
-      for (const name of ['getMyContracts', 'requestChanges', 'sign']) {
+    it('restricts request-changes, preview-signed, and sign to applicants and scholars', () => {
+      for (const name of [
+        'getMyContracts',
+        'requestChanges',
+        'previewSigned',
+        'sign',
+      ]) {
         expect(rolesFor(handlerFor(name))).toEqual([
           Role.APPLICANT,
           Role.SCHOLAR,

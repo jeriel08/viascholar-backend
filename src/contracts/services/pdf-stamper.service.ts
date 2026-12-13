@@ -19,6 +19,9 @@ export interface GenerateDraftParams {
   scholarshipName?: string;
   contractNumber: string;
   effectiveDate?: Date;
+  grantorName?: string;
+  grantorSignatureBuffer?: Buffer;
+  grantorSignedAt?: Date;
 }
 
 export interface StampContractParams {
@@ -42,6 +45,9 @@ export interface StampContractParams {
   signerIp?: string;
   signerUserAgent?: string;
   verificationBaseUrl: string;
+  grantorName?: string;
+  grantorSignatureBuffer?: Buffer;
+  grantorSignedAt?: Date;
 }
 
 export interface StampedContractResult {
@@ -230,6 +236,50 @@ export class PdfStamperService {
     );
   }
 
+  private async embedSignatureImage(pdfDoc: PDFDocument, buffer: Buffer) {
+    try {
+      return await pdfDoc.embedPng(buffer);
+    } catch {
+      return await pdfDoc.embedJpg(buffer);
+    }
+  }
+
+  private drawSignatureAboveLine(
+    page: any,
+    embeddedImage: any,
+    lineStartX: number,
+    lineWidth: number,
+    baselineY: number,
+    targetCenterX?: number,
+  ) {
+    const maxWidth = 125;
+    const maxHeight = 30;
+    const naturalPtPerPx = 0.25;
+    const scale = Math.min(
+      naturalPtPerPx,
+      maxWidth / embeddedImage.width,
+      maxHeight / embeddedImage.height,
+    );
+    const width = embeddedImage.width * scale;
+    const height = embeddedImage.height * scale;
+    const centerX = targetCenterX ?? lineStartX + lineWidth / 2;
+    const rawX = centerX - width / 2;
+    const x = Math.max(
+      lineStartX,
+      Math.min(lineStartX + lineWidth - width, rawX),
+    );
+    page.drawImage(embeddedImage, {
+      x,
+      y: baselineY,
+      width,
+      height,
+    });
+  }
+
+  private resolveGrantorLabel(grantorName?: string): string {
+    return (grantorName?.trim() || 'FLLSP SCHOLARSHIP COMMITTEE').toUpperCase();
+  }
+
   // Generate an unsigned agreement draft PDF pre-filled with student details for previewing
   async generateUnsignedDraft(params: GenerateDraftParams): Promise<Buffer> {
     const pdfDoc = await this.loadBaseTemplate(params.templatePdfBuffer);
@@ -255,8 +305,9 @@ export class PdfStamperService {
       color: rgb(0.12, 0.23, 0.54),
     });
 
-    // 3. Stamp Grantor / Committee Name & Date
-    page.drawText('FLLSP SCHOLARSHIP COMMITTEE', {
+    // 3. Stamp Grantor Name, Signature (if issued with signature) & Date
+    const grantorLabel = this.resolveGrantorLabel(params.grantorName);
+    page.drawText(grantorLabel, {
       x: 365,
       y: 202,
       size: 8.5,
@@ -264,7 +315,31 @@ export class PdfStamperService {
       color: rgb(0.1, 0.5, 0.2),
     });
 
-    page.drawText(formattedDate, {
+    if (params.grantorSignatureBuffer && params.grantorSignatureBuffer.length > 0) {
+      const embeddedGrantorSig = await this.embedSignatureImage(
+        pdfDoc,
+        params.grantorSignatureBuffer,
+      );
+      const grantorNameWidth = fontBold.widthOfTextAtSize(grantorLabel, 8.5);
+      const grantorCenterX =
+        365 + Math.min(163, Math.max(grantorNameWidth, 80)) / 2;
+      this.drawSignatureAboveLine(
+        page,
+        embeddedGrantorSig,
+        362,
+        163,
+        200,
+        grantorCenterX,
+      );
+    }
+
+    const formattedGrantorDate = (
+      params.grantorSignedAt ||
+      params.effectiveDate ||
+      new Date()
+    ).toLocaleDateString('en-US', { dateStyle: 'long' });
+
+    page.drawText(formattedGrantorDate, {
       x: 365,
       y: 153,
       size: 8.5,
@@ -296,29 +371,31 @@ export class PdfStamperService {
     // 1. Fill Header Metadata Fields
     this.fillHeaderMetadata(page, fontBold, fontReg, params, formattedDate);
 
-    // 2. Embed and Stamp Student E-Signature Image
-    let embeddedSigImage;
-    try {
-      embeddedSigImage = await pdfDoc.embedPng(params.signatureBuffer);
-    } catch {
-      embeddedSigImage = await pdfDoc.embedJpg(params.signatureBuffer);
-    }
-
-    const sigDims = embeddedSigImage.scaleToFit(140, 42);
-    page.drawImage(embeddedSigImage, {
-      x: 75,
-      y: 206,
-      width: sigDims.width,
-      height: sigDims.height,
-    });
-
-    page.drawText(params.studentName.toUpperCase(), {
+    // 2. Stamp Student Printed Name, E-Signature Image & Date
+    const studentLabel = params.studentName.toUpperCase();
+    page.drawText(studentLabel, {
       x: 75,
       y: 202,
       size: 8,
       font: fontBold,
       color: rgb(0.12, 0.23, 0.54),
     });
+
+    const embeddedSigImage = await this.embedSignatureImage(
+      pdfDoc,
+      params.signatureBuffer,
+    );
+    const studentNameWidth = fontBold.widthOfTextAtSize(studentLabel, 8);
+    const studentCenterX =
+      75 + Math.min(163, Math.max(studentNameWidth, 80)) / 2;
+    this.drawSignatureAboveLine(
+      page,
+      embeddedSigImage,
+      72,
+      163,
+      200,
+      studentCenterX,
+    );
 
     page.drawText(formattedDate, {
       x: 75,
@@ -328,8 +405,9 @@ export class PdfStamperService {
       color: rgb(0.2, 0.2, 0.2),
     });
 
-    // 3. Stamp Grantor / FLLSP Committee Signature & Date
-    page.drawText('FLLSP SCHOLARSHIP COMMITTEE', {
+    // 3. Stamp Grantor Name, Signature (if present) & Date
+    const grantorLabel = this.resolveGrantorLabel(params.grantorName);
+    page.drawText(grantorLabel, {
       x: 365,
       y: 202,
       size: 8.5,
@@ -337,7 +415,31 @@ export class PdfStamperService {
       color: rgb(0.1, 0.5, 0.2),
     });
 
-    page.drawText(formattedDate, {
+    if (params.grantorSignatureBuffer && params.grantorSignatureBuffer.length > 0) {
+      const embeddedGrantorSig = await this.embedSignatureImage(
+        pdfDoc,
+        params.grantorSignatureBuffer,
+      );
+      const grantorNameWidth = fontBold.widthOfTextAtSize(grantorLabel, 8.5);
+      const grantorCenterX =
+        365 + Math.min(163, Math.max(grantorNameWidth, 80)) / 2;
+      this.drawSignatureAboveLine(
+        page,
+        embeddedGrantorSig,
+        362,
+        163,
+        200,
+        grantorCenterX,
+      );
+    }
+
+    const formattedGrantorDate = (
+      params.grantorSignedAt ||
+      params.effectiveDate ||
+      params.signedAt
+    ).toLocaleDateString('en-US', { dateStyle: 'long' });
+
+    page.drawText(formattedGrantorDate, {
       x: 365,
       y: 153,
       size: 8.5,
