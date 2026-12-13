@@ -220,7 +220,7 @@ model Application {
 
   scholar_profile      ScholarProfile @relation(fields: [scholar_profile_id], references: [profile_id], onDelete: Cascade)
   reviewed_by_employee Employee?       @relation("EmployeeReviewedApplications", fields: [reviewed_by_employee_id], references: [employee_id])
-  meeting              Meeting?
+  meetings             Meeting[]
 
   @@index([archived_at])
   @@map("applications")
@@ -450,7 +450,7 @@ model Meeting {
   meeting_id         Int       @id @default(autoincrement())
   scholar_profile_id Int?
   employee_id        Int?
-  application_id     Int?      @unique
+  application_id     Int?
   title              String    @db.VarChar(150)
   meeting_date       DateTime  @db.Date
   meeting_time       String?   @db.VarChar(50)
@@ -468,6 +468,7 @@ model Meeting {
   employee        Employee?       @relation(fields: [employee_id], references: [employee_id])
   application     Application?    @relation(fields: [application_id], references: [application_id], onDelete: Cascade)
 
+  @@index([application_id])
   @@index([scheduled_at])
   @@index([status])
   @@map("meetings")
@@ -798,4 +799,4 @@ model DeadlineExemption {
   @@unique([deadline_id, scholar_profile_id])
   @@index([scholar_profile_id])
   @@map("deadline_exemptions")
-}
+}

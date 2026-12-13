@@ -22,6 +22,10 @@ function toDateOnly(d: Date): Date {
   );
 }
 
+function isEndorsedStage(stage?: string | null): boolean {
+  return String(stage || '').toLowerCase().includes('endorsed');
+}
+
 @Injectable()
 export class ApplicationInterviewsService {
   constructor(
@@ -32,6 +36,21 @@ export class ApplicationInterviewsService {
     private eventsGateway: EventsGateway,
     private notificationsService: NotificationsService,
   ) {}
+
+  private async resolveTargetMeeting(
+    applicationId: number,
+    meetingId?: number,
+  ) {
+    if (meetingId != null) {
+      return this.prisma.meeting.findFirst({
+        where: { meeting_id: meetingId, application_id: applicationId },
+      });
+    }
+    return this.prisma.meeting.findFirst({
+      where: { application_id: applicationId },
+      orderBy: [{ scheduled_at: 'desc' }, { meeting_id: 'desc' }],
+    });
+  }
 
   // 1. Staff schedules interview with automated Google Meet & Calendar creation
   async scheduleInterview(
@@ -95,10 +114,17 @@ export class ApplicationInterviewsService {
       'Applicant';
     const studentEmail = application.scholar_profile.user.email;
     const staffEmail = employee.user.email;
+    const meetingTitle =
+      employee.user?.role === 'GRANTOR'
+        ? `ViaScholar Grantor Interview - ${studentName}`
+        : `ViaScholar Scholarship Interview - ${studentName}`;
+    const preservedStage = isEndorsedStage(application.stage)
+      ? application.stage
+      : 'Interview Scheduled';
 
     const calendarResult =
       await this.googleCalendarService.createInterviewEvent({
-        title: `ViaScholar Scholarship Interview - ${studentName}`,
+        title: meetingTitle,
         description:
           dto.provider_notes ||
           `Scholarship evaluation interview for ${studentName}.`,
@@ -113,7 +139,7 @@ export class ApplicationInterviewsService {
         where: { application_id: applicationId },
         data: {
           status: 'UNDER_REVIEW',
-          stage: 'Interview Scheduled',
+          stage: preservedStage,
           stage_updated_at: new Date(),
           interview_at: startTime,
           interview_meeting_link: calendarResult.meetingUrl,
@@ -123,25 +149,12 @@ export class ApplicationInterviewsService {
           reviewed_by_employee_id: employee.employee_id,
         },
       }),
-      this.prisma.meeting.upsert({
-        where: { application_id: applicationId },
-        create: {
+      this.prisma.meeting.create({
+        data: {
           application_id: applicationId,
           scholar_profile_id: application.scholar_profile_id,
           employee_id: employee.employee_id,
-          title: `ViaScholar Scholarship Interview - ${studentName}`,
-          meeting_date: toDateOnly(startTime),
-          scheduled_at: startTime,
-          duration_minutes: dto.duration_minutes || 45,
-          meeting_link: calendarResult.meetingUrl,
-          calendar_event_id: calendarResult.eventId,
-          status: 'SCHEDULED',
-          notes: dto.provider_notes,
-        },
-        update: {
-          scholar_profile_id: application.scholar_profile_id,
-          employee_id: employee.employee_id,
-          title: `ViaScholar Scholarship Interview - ${studentName}`,
+          title: meetingTitle,
           meeting_date: toDateOnly(startTime),
           scheduled_at: startTime,
           duration_minutes: dto.duration_minutes || 45,
@@ -295,6 +308,7 @@ export class ApplicationInterviewsService {
   ) {
     const employee = await this.prisma.employee.findUnique({
       where: { user_id: employeeUserId },
+      include: { user: true },
     });
 
     if (!employee) {
@@ -306,7 +320,6 @@ export class ApplicationInterviewsService {
     const application = await this.prisma.application.findUnique({
       where: { application_id: applicationId },
       include: {
-        meeting: true,
         scholar_profile: {
           include: { user: true },
         },
@@ -327,36 +340,42 @@ export class ApplicationInterviewsService {
       'Applicant';
     const studentEmail = application.scholar_profile?.user?.email;
 
-    const existingMeeting = (application as any).meeting;
+    const existingMeeting =
+      (await this.resolveTargetMeeting(applicationId, dto.meeting_id)) ??
+      (application as any).meeting ??
+      null;
     const existingMeetingStatus = String(
       existingMeeting?.status || '',
     ).toUpperCase();
+    const currentMeetingLink =
+      existingMeeting?.meeting_link ?? application.interview_meeting_link;
+    let eventId =
+      existingMeeting?.calendar_event_id ??
+      application.interview_calendar_event_id;
     const shouldIssueFreshRoom =
       !dto.manual_meeting_link &&
-      (!application.interview_meeting_link ||
+      (!currentMeetingLink ||
         ['NO_SHOW', 'COMPLETED', 'CANCELLED'].includes(existingMeetingStatus));
 
-    let meetingUrl = application.interview_meeting_link;
-    let eventId = application.interview_calendar_event_id;
+    let meetingUrl = currentMeetingLink;
+    const meetingTitle =
+      existingMeeting?.title ||
+      (employee.user?.role === 'GRANTOR'
+        ? `ViaScholar Grantor Interview - ${studentName}`
+        : `ViaScholar Scholarship Interview - ${studentName}`);
 
     if (shouldIssueFreshRoom) {
-      const oldMeetingLink =
-        application.interview_meeting_link || existingMeeting?.meeting_link;
-      if (oldMeetingLink) {
-        await this.googleCalendarService.closeMeetSpace(oldMeetingLink);
+      if (currentMeetingLink) {
+        await this.googleCalendarService.closeMeetSpace(currentMeetingLink);
       }
       if (eventId) {
         await this.googleCalendarService.deleteInterviewEvent(eventId);
       }
 
-      const staffEmployee = await this.prisma.employee.findUnique({
-        where: { user_id: employeeUserId },
-        include: { user: true },
-      });
-      const staffEmail = staffEmployee?.user?.email;
+      const staffEmail = employee.user?.email;
 
       const created = await this.googleCalendarService.createInterviewEvent({
-        title: `ViaScholar Scholarship Interview - ${studentName}`,
+        title: meetingTitle,
         description:
           dto.reschedule_notes ||
           application.provider_notes ||
@@ -382,11 +401,44 @@ export class ApplicationInterviewsService {
       meetingUrl = dto.manual_meeting_link;
     }
 
+    const preservedStage = isEndorsedStage(application.stage)
+      ? application.stage
+      : 'Interview Rescheduled';
+
+    const meetingWrite = existingMeeting?.meeting_id
+      ? this.prisma.meeting.update({
+          where: { meeting_id: existingMeeting.meeting_id },
+          data: {
+            meeting_date: toDateOnly(newStartTime),
+            scheduled_at: newStartTime,
+            duration_minutes: dto.duration_minutes || 45,
+            meeting_link: meetingUrl,
+            calendar_event_id: eventId,
+            status: 'RESCHEDULED',
+            notes: dto.reschedule_notes || existingMeeting.notes || application.provider_notes,
+          },
+        })
+      : this.prisma.meeting.create({
+          data: {
+            application_id: applicationId,
+            scholar_profile_id: application.scholar_profile_id,
+            employee_id: employee.employee_id,
+            title: meetingTitle,
+            meeting_date: toDateOnly(newStartTime),
+            scheduled_at: newStartTime,
+            duration_minutes: dto.duration_minutes || 45,
+            meeting_link: meetingUrl,
+            calendar_event_id: eventId,
+            status: 'RESCHEDULED',
+            notes: dto.reschedule_notes || application.provider_notes,
+          },
+        });
+
     const [updated] = await this.prisma.$transaction([
       this.prisma.application.update({
         where: { application_id: applicationId },
         data: {
-          stage: 'Interview Rescheduled',
+          stage: preservedStage,
           stage_updated_at: new Date(),
           interview_at: newStartTime,
           interview_meeting_link: meetingUrl,
@@ -396,31 +448,7 @@ export class ApplicationInterviewsService {
           reviewed_by_employee_id: employee.employee_id,
         },
       }),
-      this.prisma.meeting.upsert({
-        where: { application_id: applicationId },
-        create: {
-          application_id: applicationId,
-          scholar_profile_id: application.scholar_profile_id,
-          employee_id: employee.employee_id,
-          title: `ViaScholar Scholarship Interview - ${studentName}`,
-          meeting_date: toDateOnly(newStartTime),
-          scheduled_at: newStartTime,
-          duration_minutes: dto.duration_minutes || 45,
-          meeting_link: meetingUrl,
-          calendar_event_id: eventId,
-          status: 'RESCHEDULED',
-          notes: dto.reschedule_notes || application.provider_notes,
-        },
-        update: {
-          meeting_date: toDateOnly(newStartTime),
-          scheduled_at: newStartTime,
-          duration_minutes: dto.duration_minutes || 45,
-          meeting_link: meetingUrl,
-          calendar_event_id: eventId,
-          status: 'RESCHEDULED',
-          notes: dto.reschedule_notes || application.provider_notes,
-        },
-      }),
+      meetingWrite,
     ]);
 
     await this.auditService.log(
@@ -506,61 +534,76 @@ export class ApplicationInterviewsService {
       throw new NotFoundException(`Application ID ${applicationId} not found.`);
     }
 
-    if (!application.interview_at) {
+    const targetMeeting =
+      (await this.resolveTargetMeeting(applicationId, dto.meeting_id)) ??
+      (application as any).meeting ??
+      null;
+
+    if (!application.interview_at && !targetMeeting) {
       throw new BadRequestException(
         `Application ID ${applicationId} has no active interview to cancel.`,
       );
     }
 
-    const scheduledAt = application.interview_at;
+    const scheduledAt =
+      targetMeeting?.scheduled_at || application.interview_at || new Date();
     const studentName =
       `${application.scholar_profile?.first_name} ${application.scholar_profile?.last_name}`.trim() ||
       'Applicant';
     const studentEmail = application.scholar_profile?.user?.email;
 
+    const meetingLinkToClose =
+      targetMeeting?.meeting_link ?? application.interview_meeting_link;
+    const calendarEventToDelete =
+      targetMeeting?.calendar_event_id ?? application.interview_calendar_event_id;
+
     // Best effort — close Meet space & delete calendar event (neither throws).
-    if (application.interview_meeting_link) {
-      await this.googleCalendarService.closeMeetSpace(
-        application.interview_meeting_link,
-      );
+    if (meetingLinkToClose) {
+      await this.googleCalendarService.closeMeetSpace(meetingLinkToClose);
     }
-    if (application.interview_calendar_event_id) {
+    if (calendarEventToDelete) {
       await this.googleCalendarService.deleteInterviewEvent(
-        application.interview_calendar_event_id,
+        calendarEventToDelete,
       );
     }
+
+    const endorsed = isEndorsedStage(application.stage);
+    const meetingWrite = targetMeeting?.meeting_id
+      ? this.prisma.meeting.update({
+          where: { meeting_id: targetMeeting.meeting_id },
+          data: {
+            status: 'CANCELLED',
+            notes: dto.reason,
+          },
+        })
+      : this.prisma.meeting.create({
+          data: {
+            application_id: applicationId,
+            scholar_profile_id: application.scholar_profile_id,
+            employee_id: employee.employee_id,
+            title: `ViaScholar Scholarship Interview - ${studentName}`,
+            meeting_date: toDateOnly(scheduledAt),
+            scheduled_at: scheduledAt,
+            status: 'CANCELLED',
+            notes: dto.reason,
+          },
+        });
 
     const [updated] = await this.prisma.$transaction([
       this.prisma.application.update({
         where: { application_id: applicationId },
         data: {
           status: 'UNDER_REVIEW',
-          stage: 'Under review',
+          stage: endorsed ? application.stage : 'Under review',
           stage_updated_at: new Date(),
-          interview_at: null,
+          ...(endorsed ? {} : { interview_at: null }),
           interview_meeting_link: null,
           interview_calendar_event_id: null,
           reschedule_reason: dto.reason ?? null,
           reviewed_by_employee_id: employee.employee_id,
         },
       }),
-      this.prisma.meeting.upsert({
-        where: { application_id: applicationId },
-        create: {
-          application_id: applicationId,
-          scholar_profile_id: application.scholar_profile_id,
-          employee_id: employee.employee_id,
-          title: `ViaScholar Scholarship Interview - ${studentName}`,
-          meeting_date: toDateOnly(scheduledAt),
-          scheduled_at: scheduledAt,
-          status: 'CANCELLED',
-          notes: dto.reason,
-        },
-        update: {
-          status: 'CANCELLED',
-          notes: dto.reason,
-        },
-      }),
+      meetingWrite,
     ]);
 
     await this.auditService.log(
@@ -632,7 +675,6 @@ export class ApplicationInterviewsService {
     const application = await this.prisma.application.findUnique({
       where: { application_id: applicationId },
       include: {
-        meeting: true,
         scholar_profile: {
           include: { user: true },
         },
@@ -643,7 +685,10 @@ export class ApplicationInterviewsService {
       throw new NotFoundException(`Application ID ${applicationId} not found.`);
     }
 
-    const meeting = (application as any).meeting;
+    const meeting =
+      (await this.resolveTargetMeeting(applicationId, dto.meeting_id)) ??
+      (application as any).meeting ??
+      null;
     if (!application.interview_at && !meeting) {
       throw new BadRequestException(
         `Application ID ${applicationId} has no scheduled interview to complete.`,
@@ -657,7 +702,7 @@ export class ApplicationInterviewsService {
     }
 
     const meetingLinkToClose =
-      application.interview_meeting_link || meeting?.meeting_link;
+      meeting?.meeting_link ?? application.interview_meeting_link;
     if (meetingLinkToClose) {
       await this.googleCalendarService.closeMeetSpace(meetingLinkToClose);
     }
@@ -674,13 +719,37 @@ export class ApplicationInterviewsService {
       `${application.scholar_profile?.first_name} ${application.scholar_profile?.last_name}`.trim() ||
       'Applicant';
     const scheduledAt =
-      application.interview_at || meeting?.scheduled_at || now;
+      meeting?.scheduled_at || application.interview_at || now;
+    const preservedStage = isEndorsedStage(application.stage)
+      ? application.stage
+      : 'Interview Completed';
+
+    const meetingWrite = meeting?.meeting_id
+      ? this.prisma.meeting.update({
+          where: { meeting_id: meeting.meeting_id },
+          data: {
+            status: 'COMPLETED',
+            notes: resolvedNotes,
+          },
+        })
+      : this.prisma.meeting.create({
+          data: {
+            application_id: applicationId,
+            scholar_profile_id: application.scholar_profile_id,
+            employee_id: employee.employee_id,
+            title: `ViaScholar Scholarship Interview - ${studentName}`,
+            meeting_date: toDateOnly(scheduledAt),
+            scheduled_at: scheduledAt,
+            status: 'COMPLETED',
+            notes: resolvedNotes,
+          },
+        });
 
     const [updated] = await this.prisma.$transaction([
       this.prisma.application.update({
         where: { application_id: applicationId },
         data: {
-          stage: 'Interview Completed',
+          stage: preservedStage,
           stage_updated_at: now,
           interview_meeting_link: null,
           reschedule_reason: null,
@@ -688,23 +757,7 @@ export class ApplicationInterviewsService {
           reviewed_by_employee_id: employee.employee_id,
         },
       }),
-      this.prisma.meeting.upsert({
-        where: { application_id: applicationId },
-        create: {
-          application_id: applicationId,
-          scholar_profile_id: application.scholar_profile_id,
-          employee_id: employee.employee_id,
-          title: `ViaScholar Scholarship Interview - ${studentName}`,
-          meeting_date: toDateOnly(scheduledAt),
-          scheduled_at: scheduledAt,
-          status: 'COMPLETED',
-          notes: resolvedNotes,
-        },
-        update: {
-          status: 'COMPLETED',
-          notes: resolvedNotes,
-        },
-      }),
+      meetingWrite,
     ]);
 
     await this.auditService.log(
@@ -769,7 +822,6 @@ export class ApplicationInterviewsService {
     const application = await this.prisma.application.findUnique({
       where: { application_id: applicationId },
       include: {
-        meeting: true,
         scholar_profile: {
           include: { user: true },
         },
@@ -780,7 +832,10 @@ export class ApplicationInterviewsService {
       throw new NotFoundException(`Application ID ${applicationId} not found.`);
     }
 
-    const meeting = (application as any).meeting;
+    const meeting =
+      (await this.resolveTargetMeeting(applicationId, dto.meeting_id)) ??
+      (application as any).meeting ??
+      null;
     if (!application.interview_at && !meeting) {
       throw new BadRequestException(
         `Application ID ${applicationId} has no scheduled interview to mark as no-show.`,
@@ -795,7 +850,7 @@ export class ApplicationInterviewsService {
     }
 
     const meetingLinkToClose =
-      application.interview_meeting_link || meeting?.meeting_link;
+      meeting?.meeting_link ?? application.interview_meeting_link;
     if (meetingLinkToClose) {
       await this.googleCalendarService.closeMeetSpace(meetingLinkToClose);
     }
@@ -810,37 +865,45 @@ export class ApplicationInterviewsService {
       'Applicant';
     const studentEmail = application.scholar_profile?.user?.email;
     const scheduledAt =
-      application.interview_at || meeting?.scheduled_at || now;
+      meeting?.scheduled_at || application.interview_at || now;
+    const preservedStage = isEndorsedStage(application.stage)
+      ? application.stage
+      : 'Interview No-Show';
+
+    const meetingWrite = meeting?.meeting_id
+      ? this.prisma.meeting.update({
+          where: { meeting_id: meeting.meeting_id },
+          data: {
+            status: 'NO_SHOW',
+            notes: reason,
+          },
+        })
+      : this.prisma.meeting.create({
+          data: {
+            application_id: applicationId,
+            scholar_profile_id: application.scholar_profile_id,
+            employee_id: employee.employee_id,
+            title: `ViaScholar Scholarship Interview - ${studentName}`,
+            meeting_date: toDateOnly(scheduledAt),
+            scheduled_at: scheduledAt,
+            status: 'NO_SHOW',
+            notes: reason,
+          },
+        });
 
     const [updated] = await this.prisma.$transaction([
       this.prisma.application.update({
         where: { application_id: applicationId },
         data: {
           status: 'UNDER_REVIEW',
-          stage: 'Interview No-Show',
+          stage: preservedStage,
           stage_updated_at: now,
           interview_meeting_link: null,
           reschedule_reason: reason,
           reviewed_by_employee_id: employee.employee_id,
         },
       }),
-      this.prisma.meeting.upsert({
-        where: { application_id: applicationId },
-        create: {
-          application_id: applicationId,
-          scholar_profile_id: application.scholar_profile_id,
-          employee_id: employee.employee_id,
-          title: `ViaScholar Scholarship Interview - ${studentName}`,
-          meeting_date: toDateOnly(scheduledAt),
-          scheduled_at: scheduledAt,
-          status: 'NO_SHOW',
-          notes: reason,
-        },
-        update: {
-          status: 'NO_SHOW',
-          notes: reason,
-        },
-      }),
+      meetingWrite,
     ]);
 
     await this.auditService.log(
@@ -967,7 +1030,9 @@ export class ApplicationInterviewsService {
           where: { application_id: meeting.application_id },
           data: {
             status: 'UNDER_REVIEW',
-            stage: 'Interview No-Show',
+            stage: isEndorsedStage(meeting.application.stage)
+              ? meeting.application.stage
+              : 'Interview No-Show',
             stage_updated_at: now,
             interview_meeting_link: null,
             reschedule_reason: autoReason,

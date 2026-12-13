@@ -43,4 +43,13 @@ export class RescheduleInterviewDto {
   @IsString()
   @IsOptional()
   manual_meeting_link?: string;
+
+  @ApiPropertyOptional({
+    example: 12,
+    description: 'Specific meeting ID to reschedule when multiple meetings exist on the application',
+  })
+  @IsInt()
+  @Min(1)
+  @IsOptional()
+  meeting_id?: number;
 }

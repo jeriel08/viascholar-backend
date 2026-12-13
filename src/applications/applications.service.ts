@@ -433,14 +433,25 @@ export class ApplicationsService {
           include: {
             reviewed_by_employee: true,
             scholar_profile: true,
-            meeting: {
+            meetings: {
               select: {
                 meeting_id: true,
+                title: true,
                 status: true,
                 scheduled_at: true,
                 duration_minutes: true,
+                meeting_link: true,
                 notes: true,
+                employee: {
+                  select: {
+                    employee_id: true,
+                    first_name: true,
+                    last_name: true,
+                    user: { select: { role: true } },
+                  },
+                },
               },
+              orderBy: [{ scheduled_at: 'desc' }, { meeting_id: 'desc' }],
             },
           },
         },
@@ -453,7 +464,11 @@ export class ApplicationsService {
       );
     }
 
-    return scholar.applications[0];
+    const app = scholar.applications[0];
+    return {
+      ...app,
+      meeting: app.meetings?.[0] ?? null,
+    };
   }
 
   // 3. Staff list all applications with filters (Drafts excluded)
@@ -503,14 +518,25 @@ export class ApplicationsService {
           },
         },
         reviewed_by_employee: true,
-        meeting: {
+        meetings: {
           select: {
             meeting_id: true,
+            title: true,
             status: true,
             scheduled_at: true,
             duration_minutes: true,
+            meeting_link: true,
             notes: true,
+            employee: {
+              select: {
+                employee_id: true,
+                first_name: true,
+                last_name: true,
+                user: { select: { role: true } },
+              },
+            },
           },
+          orderBy: [{ scheduled_at: 'desc' }, { meeting_id: 'desc' }],
         },
       },
     });
@@ -553,10 +579,12 @@ export class ApplicationsService {
     }
 
     return applications.map((a) => {
+      const latestMeeting = a.meetings?.[0] ?? null;
       const confirmed = confirmedByProfile.get(a.scholar_profile_id);
       if (confirmed !== undefined) {
         return {
           ...a,
+          meeting: latestMeeting,
           general_average: confirmed,
           general_average_source: 'confirmed' as const,
         };
@@ -564,6 +592,7 @@ export class ApplicationsService {
       const gpa = gpaByProfile.get(a.scholar_profile_id);
       return {
         ...a,
+        meeting: latestMeeting,
         general_average: gpa ?? null,
         general_average_source: gpa !== undefined ? 'verified' : null,
       };

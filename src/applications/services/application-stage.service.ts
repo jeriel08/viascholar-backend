@@ -66,12 +66,13 @@ export class ApplicationStageService {
         scholar_profile: {
           include: { user: true },
         },
-        meeting: {
+        meetings: {
           select: {
             status: true,
             scheduled_at: true,
             duration_minutes: true,
           },
+          orderBy: [{ scheduled_at: 'desc' }, { meeting_id: 'desc' }],
         },
       },
     });
@@ -121,17 +122,28 @@ export class ApplicationStageService {
     }
 
     // Check if an interview has genuinely been completed
-    const meetingStatus = application.meeting?.status?.toUpperCase();
+    const meetings = (application as any).meetings as
+      | Array<{ status?: string | null }>
+      | undefined;
+    const legacyMeeting = (application as any).meeting as
+      | { status?: string | null }
+      | null
+      | undefined;
     const stageLower = application.stage.toLowerCase();
-    const hasCompletedInterview = application.meeting
-      ? meetingStatus === 'COMPLETED'
-      : stageLower === 'interview completed' ||
-        (Boolean(
-          application.interview_at &&
-          new Date(application.interview_at) <= new Date(),
-        ) &&
-          !stageLower.includes('no-show') &&
-          !stageLower.includes('cancel'));
+    const hasCompletedInterview =
+      Array.isArray(meetings) && meetings.length > 0
+        ? meetings.some(
+            (m) => String(m.status || '').toUpperCase() === 'COMPLETED',
+          )
+        : legacyMeeting
+          ? String(legacyMeeting.status || '').toUpperCase() === 'COMPLETED'
+          : stageLower === 'interview completed' ||
+            (Boolean(
+              application.interview_at &&
+              new Date(application.interview_at) <= new Date(),
+            ) &&
+              !stageLower.includes('no-show') &&
+              !stageLower.includes('cancel'));
 
     if (
       (isCoordinatorAccepting || isGrantorApproving) &&

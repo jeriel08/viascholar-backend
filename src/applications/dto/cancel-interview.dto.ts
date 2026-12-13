@@ -1,5 +1,5 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsOptional, IsString } from 'class-validator';
+import { IsInt, IsOptional, IsString, Min } from 'class-validator';
 
 export class CancelInterviewDto {
   @ApiPropertyOptional({
@@ -9,4 +9,13 @@ export class CancelInterviewDto {
   @IsString()
   @IsOptional()
   reason?: string;
+
+  @ApiPropertyOptional({
+    example: 12,
+    description: 'Specific meeting ID to cancel when multiple meetings exist on the application',
+  })
+  @IsInt()
+  @Min(1)
+  @IsOptional()
+  meeting_id?: number;
 }

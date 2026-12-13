@@ -1,5 +1,5 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsOptional, IsString, MaxLength } from 'class-validator';
+import { IsInt, IsOptional, IsString, MaxLength, Min } from 'class-validator';
 
 export class DeclareInterviewOutcomeDto {
   @ApiPropertyOptional({
@@ -19,4 +19,13 @@ export class DeclareInterviewOutcomeDto {
   @IsOptional()
   @MaxLength(1000)
   reason?: string;
+
+  @ApiPropertyOptional({
+    example: 12,
+    description: 'Specific meeting ID to update when multiple meetings exist on the application',
+  })
+  @IsInt()
+  @Min(1)
+  @IsOptional()
+  meeting_id?: number;
 }

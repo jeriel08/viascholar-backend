@@ -34,6 +34,8 @@ const createPrismaMock = () => ({
     findMany: vi.fn(),
   },
   meeting: {
+    create: vi.fn(),
+    findFirst: vi.fn(),
     upsert: vi.fn(),
     findMany: vi.fn(),
     update: vi.fn(),
@@ -150,6 +152,8 @@ describe('ApplicationInterviewsService', () => {
       application_id: 42,
       stage: 'Interview Scheduled',
     });
+    prisma.meeting.create.mockResolvedValue({ meeting_id: 1 });
+    prisma.meeting.findFirst.mockResolvedValue(null);
     prisma.meeting.upsert.mockResolvedValue({ meeting_id: 1 });
     prisma.meeting.findMany.mockResolvedValue([]);
     prisma.meeting.update.mockResolvedValue({ meeting_id: 1 });
@@ -284,9 +288,13 @@ describe('ApplicationInterviewsService', () => {
           reviewed_by_employee_id: 2,
         }),
       });
-      expect(prisma.meeting.upsert).toHaveBeenCalledWith(
-        objectMatching({ where: { application_id: 42 } }),
-      );
+      expect(prisma.meeting.create).toHaveBeenCalledWith({
+        data: objectMatching({
+          application_id: 42,
+          title: 'ViaScholar Scholarship Interview - Juan Dela Cruz',
+          status: 'SCHEDULED',
+        }),
+      });
       expect(audit.log).toHaveBeenCalledWith(
         2,
         'INTERVIEW_SCHEDULED',
@@ -321,6 +329,41 @@ describe('ApplicationInterviewsService', () => {
           manualLink: 'https://meet.jit.si/manual-room',
         }),
       );
+    });
+
+    it('creates an independent Grantor interview row and preserves Endorsed stage when booked by Grantor', async () => {
+      prisma.employee.findUnique.mockResolvedValue({
+        employee_id: 9,
+        first_name: 'Elena',
+        last_name: 'Grant',
+        user: { user_id: 9, email: 'grantor@example.com', role: 'GRANTOR' },
+      });
+      prisma.application.findUnique.mockResolvedValue(
+        makeApplication({ stage: 'Endorsed to Grantor' }),
+      );
+
+      await service.scheduleInterview(9, 42, scheduleDto);
+
+      expect(calendar.createInterviewEvent).toHaveBeenCalledWith(
+        objectMatching({
+          title: 'ViaScholar Grantor Interview - Juan Dela Cruz',
+        }),
+      );
+      expect(prisma.application.update).toHaveBeenCalledWith({
+        where: { application_id: 42 },
+        data: objectMatching({
+          stage: 'Endorsed to Grantor',
+          reviewed_by_employee_id: 9,
+        }),
+      });
+      expect(prisma.meeting.create).toHaveBeenCalledWith({
+        data: objectMatching({
+          application_id: 42,
+          employee_id: 9,
+          title: 'ViaScholar Grantor Interview - Juan Dela Cruz',
+          status: 'SCHEDULED',
+        }),
+      });
     });
   });
 
@@ -515,11 +558,9 @@ describe('ApplicationInterviewsService', () => {
           reschedule_reason: 'Scholar withdrew',
         }),
       });
-      expect(prisma.meeting.upsert).toHaveBeenCalledWith(
-        objectMatching({
-          update: { status: 'CANCELLED', notes: 'Scholar withdrew' },
-        }),
-      );
+      expect(prisma.meeting.create).toHaveBeenCalledWith({
+        data: objectMatching({ status: 'CANCELLED', notes: 'Scholar withdrew' }),
+      });
       expect(audit.log).toHaveBeenCalledWith(
         2,
         'INTERVIEW_CANCELLED',
@@ -563,11 +604,10 @@ describe('ApplicationInterviewsService', () => {
           provider_notes: 'Strong candidate',
         }),
       });
-      expect(prisma.meeting.upsert).toHaveBeenCalledWith(
-        objectMatching({
-          update: { status: 'COMPLETED', notes: 'Strong candidate' },
-        }),
-      );
+      expect(prisma.meeting.update).toHaveBeenCalledWith({
+        where: { meeting_id: 1 },
+        data: { status: 'COMPLETED', notes: 'Strong candidate' },
+      });
       expect(audit.log).toHaveBeenCalledWith(
         2,
         'INTERVIEW_COMPLETED',
@@ -577,6 +617,33 @@ describe('ApplicationInterviewsService', () => {
         'interview:completed',
         objectMatching({ applicationId: 42 }),
       );
+    });
+
+    it('targets an explicit meeting_id when provided', async () => {
+      prisma.meeting.findFirst.mockResolvedValue({
+        meeting_id: 77,
+        application_id: 42,
+        status: 'SCHEDULED',
+        meeting_link: 'https://meet.google.com/grantor-room',
+        scheduled_at: new Date('2026-09-10T10:00:00.000Z'),
+        notes: null,
+      });
+
+      await service.completeInterview(2, 42, {
+        meeting_id: 77,
+        notes: 'Grantor session completed',
+      });
+
+      expect(prisma.meeting.findFirst).toHaveBeenCalledWith({
+        where: { meeting_id: 77, application_id: 42 },
+      });
+      expect(calendar.closeMeetSpace).toHaveBeenCalledWith(
+        'https://meet.google.com/grantor-room',
+      );
+      expect(prisma.meeting.update).toHaveBeenCalledWith({
+        where: { meeting_id: 77 },
+        data: { status: 'COMPLETED', notes: 'Grantor session completed' },
+      });
     });
 
     it('allows overriding an existing NO_SHOW meeting to COMPLETED', async () => {
@@ -594,11 +661,10 @@ describe('ApplicationInterviewsService', () => {
 
       await service.completeInterview(2, 42, { notes: 'Confirmed attended' });
 
-      expect(prisma.meeting.upsert).toHaveBeenCalledWith(
-        objectMatching({
-          update: { status: 'COMPLETED', notes: 'Confirmed attended' },
-        }),
-      );
+      expect(prisma.meeting.update).toHaveBeenCalledWith({
+        where: { meeting_id: 1 },
+        data: { status: 'COMPLETED', notes: 'Confirmed attended' },
+      });
     });
 
     it('clears stale auto no-show notes and reschedule_reason when overriding NO_SHOW without custom notes', async () => {
@@ -624,11 +690,10 @@ describe('ApplicationInterviewsService', () => {
           reschedule_reason: null,
         }),
       });
-      expect(prisma.meeting.upsert).toHaveBeenCalledWith(
-        objectMatching({
-          update: { status: 'COMPLETED', notes: null },
-        }),
-      );
+      expect(prisma.meeting.update).toHaveBeenCalledWith({
+        where: { meeting_id: 1 },
+        data: { status: 'COMPLETED', notes: null },
+      });
     });
   });
 
@@ -656,11 +721,10 @@ describe('ApplicationInterviewsService', () => {
           reschedule_reason: 'Did not join call',
         }),
       });
-      expect(prisma.meeting.upsert).toHaveBeenCalledWith(
-        objectMatching({
-          update: { status: 'NO_SHOW', notes: 'Did not join call' },
-        }),
-      );
+      expect(prisma.meeting.update).toHaveBeenCalledWith({
+        where: { meeting_id: 1 },
+        data: { status: 'NO_SHOW', notes: 'Did not join call' },
+      });
       expect(mail.sendInterviewNoShow).toHaveBeenCalledWith(
         'juan@example.com',
         objectMatching({

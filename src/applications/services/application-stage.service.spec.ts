@@ -425,6 +425,24 @@ describe('ApplicationStageService', () => {
 
       expect(prisma.application.update).toHaveBeenCalled();
     });
+
+    it('allows approval without confirmation when at least one entry in meetings[] is COMPLETED', async () => {
+      prisma.application.findUnique.mockResolvedValue(
+        makeApplication({
+          interview_at: new Date('2026-12-20T00:00:00.000Z'),
+          meetings: [{ status: 'SCHEDULED' }, { status: 'COMPLETED' }],
+        }),
+      );
+
+      await service.updateStage(
+        2,
+        42,
+        makeStageDto({ status: 'APPROVED', stage: 'Approved' }),
+        'GRANTOR',
+      );
+
+      expect(prisma.application.update).toHaveBeenCalled();
+    });
   });
 
   describe('data updates', () => {
