@@ -60,6 +60,11 @@ export class AcademicBaselineController {
     if (!files || files.length === 0) {
       throw new BadRequestException('At least one file must be provided.');
     }
+    if (files.length > 10) {
+      throw new BadRequestException(
+        'You can upload up to 10 pages per document.',
+      );
+    }
     const maxSizeBytes = 10 * 1024 * 1024; // 10MB limit
     const allowedExtensions = /(jpg|jpeg|png|webp|pdf)$/i;
 

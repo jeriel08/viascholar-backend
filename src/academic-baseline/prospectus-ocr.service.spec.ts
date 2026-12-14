@@ -319,6 +319,81 @@ describe('ProspectusOcrService', () => {
       expect(result.total_units).toBe(120);
     });
 
+    it('deduplicates repeated subject codes across multi-page scans while keeping richer credited data', async () => {
+      llamaExtract.extractProspectusData.mockResolvedValue({
+        subjects: [
+          {
+            subject_code: 'CCE 101',
+            descriptive_title: 'CCE 101',
+            units: 3,
+            year_level: 1,
+            semester: '1st Semester',
+            prerequisites: ['PRE1'],
+          },
+          {
+            subject_code: 'cce101',
+            descriptive_title: 'Introduction to Computing',
+            units: 3,
+            year_level: 1,
+            semester: '1st Semester',
+            prerequisites: ['PRE2'],
+            status: 'CREDITED',
+            grade: 1.75,
+          },
+          {
+            subject_code: 'GE 1',
+            descriptive_title: 'Understanding the Self',
+            units: 3,
+            year_level: 1,
+            semester: '1st Semester',
+          },
+        ],
+      });
+
+      const result = await service.processProspectusExtraction(input);
+
+      expect(result.subjects).toHaveLength(2);
+      expect(result.total_units).toBe(6);
+      expect(result.subjects[0]).toEqual({
+        subject_code: 'CCE101',
+        descriptive_title: 'Introduction to Computing',
+        units: 3,
+        year_level: 1,
+        semester: '1st Semester',
+        prerequisites: ['PRE1', 'PRE2'],
+        grade: 1.75,
+        status: 'CREDITED',
+        credited_term: '1st Year - 1st Semester',
+        raw_grade_str: '1.75',
+      });
+    });
+
+    it('preserves distinct generic elective placeholders across different terms', async () => {
+      llamaExtract.extractProspectusData.mockResolvedValue({
+        subjects: [
+          {
+            subject_code: 'ELECTIVE',
+            descriptive_title: 'Free Elective 1',
+            units: 3,
+            year_level: 3,
+            semester: '1st Semester',
+          },
+          {
+            subject_code: 'ELECTIVE',
+            descriptive_title: 'Free Elective 2',
+            units: 3,
+            year_level: 3,
+            semester: '2nd Semester',
+          },
+        ],
+      });
+
+      const result = await service.processProspectusExtraction(input);
+
+      expect(result.subjects).toHaveLength(2);
+      expect(result.total_units).toBe(6);
+    });
+
     it('returns an empty curriculum when the extractor finds no subjects', async () => {
       llamaExtract.extractProspectusData.mockResolvedValue({ subjects: [] });
 

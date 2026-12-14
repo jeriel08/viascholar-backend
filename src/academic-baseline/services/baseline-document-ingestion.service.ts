@@ -16,6 +16,7 @@ import {
 } from '../prospectus-ocr.service.js';
 import { AppCacheService } from '../../common/cache/app-cache.service.js';
 import { jwtUserCacheKey } from '../../auth/strategies/jwt.strategy.js';
+import { PdfMergerService } from '../../documents/services/pdf-merger.service.js';
 import {
   archiveProspectusToHistory,
   findLatestApprovedShift,
@@ -117,6 +118,7 @@ export class BaselineDocumentIngestionService {
     private readonly eventsGateway: EventsGateway,
     private readonly prospectusOcrService: ProspectusOcrService,
     private readonly cacheService: AppCacheService,
+    private readonly pdfMergerService: PdfMergerService,
   ) {}
 
   // 1. Upload Prospectus Document & Trigger Batch Ingestion OCR
@@ -158,10 +160,11 @@ export class BaselineDocumentIngestionService {
       );
     }
 
-    const firstFile = files[0];
-    const fileHash = createHash('sha256')
-      .update(firstFile.buffer)
-      .digest('hex');
+    const hash = createHash('sha256');
+    for (const f of files) {
+      hash.update(f.buffer);
+    }
+    const fileHash = hash.digest('hex');
 
     if (
       scholar.academic_baseline_status === 'PENDING_SHIFT_PROSPECTUS' &&
@@ -213,10 +216,15 @@ export class BaselineDocumentIngestionService {
       fileUrl: '',
     }));
 
-    // Execute Cloudinary upload and OCR extraction concurrently
+    const processed = await this.pdfMergerService.processAndMergeFiles(
+      files,
+      'prospectus',
+    );
+
+    // Execute Cloudinary upload (merged PDF for multi-page) and OCR extraction concurrently
     const [uploadResult, extracted] = await Promise.all([
       this.cloudinaryService.uploadBuffer(
-        firstFile.buffer,
+        processed.buffer,
         'viascholar/prospectus',
         `prospectus_${scholar.profile_id}_${Date.now()}`,
         'auto',
@@ -259,10 +267,12 @@ export class BaselineDocumentIngestionService {
         scholar_profile_id: scholar.profile_id,
         document_type: 'PROSPECTUS',
         label: 'Curriculum Evaluation / Prospectus Sheet',
-        file_name: firstFile.originalname,
+        file_name: processed.fileName,
         file_url: uploadResult.secure_url,
-        file_size: `${(firstFile.size / 1024).toFixed(1)} KB`,
-        file_type: firstFile.mimetype.split('/')[1] || 'pdf',
+        file_size: processed.fileSize,
+        file_type: processed.isPdf
+          ? 'pdf'
+          : processed.mimeType.split('/')[1] || 'pdf',
         status: 'PASSED_PRECHECK',
       },
     });
@@ -302,12 +312,7 @@ export class BaselineDocumentIngestionService {
     });
 
     await this.prisma.prospectusSubject.deleteMany({
-      where: isShiftUpload
-        ? { prospectus_id: prospectus.prospectus_id }
-        : {
-            prospectus_id: prospectus.prospectus_id,
-            status: { in: ['UNTAKEN', 'DRAFT'] },
-          },
+      where: { prospectus_id: prospectus.prospectus_id },
     });
 
     if (extracted.subjects.length > 0) {

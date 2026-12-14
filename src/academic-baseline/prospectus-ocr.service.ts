@@ -99,7 +99,19 @@ export class ProspectusOcrService {
     const rawData = await this.llamaExtractService.extractProspectusData(input);
 
     const normalizedSubjects: NormalizedProspectusSubject[] = [];
-    let calculatedUnits = 0;
+    const seenIndexByKey = new Map<string, number>();
+
+    const statusRank: Record<string, number> = {
+      CREDITED: 4,
+      FAILED: 3,
+      ENROLLED: 2,
+      UNTAKEN: 1,
+    };
+
+    const isGenericSlotCode = (normCode: string) =>
+      /^((FREE|MAJOR|TECH|TECHNICAL|TRACK|GEN|GENERAL|PROF|PROFESSIONAL|OPEN)?ELECTIVE|ELEC|PE|PATHFIT|NSTP)$/.test(
+        normCode,
+      );
 
     for (const sub of rawData.subjects || []) {
       const cleanCode = (sub.subject_code || '').trim().toUpperCase();
@@ -164,9 +176,7 @@ export class ProspectusOcrService {
         determinedStatus = 'ENROLLED';
       }
 
-      calculatedUnits += units;
-
-      normalizedSubjects.push({
+      const candidate: NormalizedProspectusSubject = {
         subject_code: cleanCode,
         descriptive_title: cleanTitle,
         units,
@@ -177,8 +187,69 @@ export class ProspectusOcrService {
         status: determinedStatus,
         credited_term: termCredited,
         raw_grade_str: rawGradeStr || undefined,
-      });
+      };
+
+      const normCode = this.normalizeSubjectCode(cleanCode);
+      const dedupeKey = isGenericSlotCode(normCode)
+        ? `${normCode}|${yearLevel}|${semester}|${cleanTitle.toLowerCase()}`
+        : normCode;
+
+      const existingIdx = seenIndexByKey.get(dedupeKey);
+      if (existingIdx === undefined) {
+        seenIndexByKey.set(dedupeKey, normalizedSubjects.length);
+        normalizedSubjects.push(candidate);
+        continue;
+      }
+
+      const existing = normalizedSubjects[existingIdx];
+      const existingRank = statusRank[existing.status || 'UNTAKEN'] ?? 0;
+      const candidateRank = statusRank[candidate.status || 'UNTAKEN'] ?? 0;
+
+      const mergedPrereqs = Array.from(
+        new Set([...existing.prerequisites, ...candidate.prerequisites]),
+      );
+      const existingHasRealTitle =
+        existing.descriptive_title &&
+        existing.descriptive_title !== existing.subject_code;
+      const candidateHasRealTitle =
+        candidate.descriptive_title &&
+        candidate.descriptive_title !== candidate.subject_code;
+      const bestTitle = candidateHasRealTitle
+        ? existingHasRealTitle
+          ? existing.descriptive_title.length >=
+            candidate.descriptive_title.length
+            ? existing.descriptive_title
+            : candidate.descriptive_title
+          : candidate.descriptive_title
+        : existing.descriptive_title;
+
+      const candidateIsRicher =
+        candidateRank > existingRank ||
+        (candidateRank === existingRank &&
+          existing.grade == null &&
+          candidate.grade != null) ||
+        (candidateRank === existingRank &&
+          existing.grade === candidate.grade &&
+          !existingHasRealTitle &&
+          candidateHasRealTitle);
+
+      normalizedSubjects[existingIdx] = candidateIsRicher
+        ? {
+            ...candidate,
+            descriptive_title: bestTitle,
+            prerequisites: mergedPrereqs,
+          }
+        : {
+            ...existing,
+            descriptive_title: bestTitle,
+            prerequisites: mergedPrereqs,
+          };
     }
+
+    const calculatedUnits = normalizedSubjects.reduce(
+      (sum, s) => sum + s.units,
+      0,
+    );
 
     const finalTotalUnits =
       rawData.total_units != null && Number(rawData.total_units) > 0

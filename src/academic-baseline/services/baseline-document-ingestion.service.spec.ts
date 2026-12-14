@@ -9,6 +9,7 @@ import { CloudinaryService } from '../../cloudinary/cloudinary.service.js';
 import { EventsGateway } from '../../events/events.gateway.js';
 import { ProspectusOcrService } from '../prospectus-ocr.service.js';
 import { AppCacheService } from '../../common/cache/app-cache.service.js';
+import { PdfMergerService } from '../../documents/services/pdf-merger.service.js';
 
 // Asymmetric matchers are untyped; cast once so nested properties satisfy the linter.
 const anyArg = (ctor: unknown) => expect.any(ctor) as unknown;
@@ -55,6 +56,18 @@ const createOcrMock = () => ({
   ),
 });
 const createCacheMock = () => ({ del: vi.fn() });
+const createPdfMergerMock = () => ({
+  processAndMergeFiles: vi.fn().mockImplementation(async (files: Express.Multer.File[]) => {
+    const first = files[0];
+    return {
+      buffer: first.buffer,
+      fileName: first.originalname,
+      fileSize: `${(first.size / 1024).toFixed(1)} KB`,
+      mimeType: first.mimetype,
+      isPdf: first.mimetype.includes('pdf'),
+    };
+  }),
+});
 
 const makeFile = (overrides: Partial<Express.Multer.File> = {}) =>
   ({
@@ -132,6 +145,7 @@ describe('BaselineDocumentIngestionService', () => {
   let events: ReturnType<typeof createEventsMock>;
   let ocr: ReturnType<typeof createOcrMock>;
   let cache: ReturnType<typeof createCacheMock>;
+  let pdfMerger: ReturnType<typeof createPdfMergerMock>;
 
   beforeEach(async () => {
     prisma = createPrismaMock();
@@ -140,6 +154,7 @@ describe('BaselineDocumentIngestionService', () => {
     events = createEventsMock();
     ocr = createOcrMock();
     cache = createCacheMock();
+    pdfMerger = createPdfMergerMock();
 
     prisma.scholarProfile.findUnique.mockResolvedValue(makeScholar());
     prisma.scholarProfile.update.mockResolvedValue({ profile_id: 11 });
@@ -174,6 +189,7 @@ describe('BaselineDocumentIngestionService', () => {
         { provide: EventsGateway, useValue: events },
         { provide: ProspectusOcrService, useValue: ocr },
         { provide: AppCacheService, useValue: cache },
+        { provide: PdfMergerService, useValue: pdfMerger },
       ],
     }).compile();
 
@@ -281,7 +297,6 @@ describe('BaselineDocumentIngestionService', () => {
       expect(prisma.prospectusSubject.deleteMany).toHaveBeenCalledWith({
         where: {
           prospectus_id: 60,
-          status: { in: ['UNTAKEN', 'DRAFT'] },
         },
       });
       expect(prisma.prospectusSubject.createMany).toHaveBeenCalledWith({
@@ -350,6 +365,86 @@ describe('BaselineDocumentIngestionService', () => {
       expect(result.academic_baseline_status).toBe('PENDING_HISTORICAL_CCG');
       expect(result.message).toContain('Prospectus extracted');
       expect(result.prospectus!.prospectus_id).toBe(60);
+    });
+
+    it('merges multi-page prospectus uploads into a unified PDF for Cloudinary while passing all pages to OCR', async () => {
+      const multiFiles = [
+        makeFile({
+          originalname: 'page1.jpg',
+          mimetype: 'image/jpeg',
+          size: 1024,
+          buffer: Buffer.from('page-1'),
+        }),
+        makeFile({
+          originalname: 'page2.jpg',
+          mimetype: 'image/jpeg',
+          size: 1024,
+          buffer: Buffer.from('page-2'),
+        }),
+        makeFile({
+          originalname: 'page3.jpg',
+          mimetype: 'image/jpeg',
+          size: 1024,
+          buffer: Buffer.from('page-3'),
+        }),
+        makeFile({
+          originalname: 'page4.jpg',
+          mimetype: 'image/jpeg',
+          size: 1024,
+          buffer: Buffer.from('page-4'),
+        }),
+      ];
+      const mergedBuffer = Buffer.from('merged-4-page-pdf');
+      pdfMerger.processAndMergeFiles.mockResolvedValueOnce({
+        buffer: mergedBuffer,
+        fileName: 'prospectus_combined_123.pdf',
+        fileSize: '4.0 KB',
+        mimeType: 'application/pdf',
+        isPdf: true,
+      });
+
+      await service.uploadProspectus(7, multiFiles);
+
+      expect(pdfMerger.processAndMergeFiles).toHaveBeenCalledWith(
+        multiFiles,
+        'prospectus',
+      );
+      expect(cloudinary.uploadBuffer).toHaveBeenCalledWith(
+        mergedBuffer,
+        'viascholar/prospectus',
+        expect.stringMatching(/^prospectus_11_\d+$/),
+        'auto',
+      );
+      expect(ocr.processProspectusExtraction).toHaveBeenCalledWith(
+        multiFiles.map((f) => ({
+          buffer: f.buffer,
+          mimeType: f.mimetype,
+          fileName: f.originalname,
+          fileUrl: '',
+        })),
+      );
+      expect(prisma.scholarDocument.create).toHaveBeenCalledWith({
+        data: {
+          scholar_profile_id: 11,
+          document_type: 'PROSPECTUS',
+          label: 'Curriculum Evaluation / Prospectus Sheet',
+          file_name: 'prospectus_combined_123.pdf',
+          file_url: 'https://cdn.test/prospectus.pdf',
+          file_size: '4.0 KB',
+          file_type: 'pdf',
+          status: 'PASSED_PRECHECK',
+        },
+      });
+    });
+
+    it('deletes all prior subjects including CREDITED ones when replacing an unfrozen prospectus', async () => {
+      await service.uploadProspectus(7, files);
+
+      expect(prisma.prospectusSubject.deleteMany).toHaveBeenCalledWith({
+        where: { prospectus_id: 60 },
+      });
+      const deleteArg = prisma.prospectusSubject.deleteMany.mock.calls[0]?.[0];
+      expect(deleteArg?.where).not.toHaveProperty('status');
     });
 
     it('skips subject creation when the extraction is empty', async () => {

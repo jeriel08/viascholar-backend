@@ -158,6 +158,17 @@ describe('AcademicBaselineController', () => {
       expect(serviceMock.uploadProspectus).not.toHaveBeenCalled();
     });
 
+    it('rejects more than 10 prospectus pages in a single upload', () => {
+      const files = Array.from({ length: 11 }, (_, idx) =>
+        makeFile({ originalname: `page-${idx + 1}.jpg`, mimetype: 'image/jpeg' }),
+      );
+
+      expect(() => controller.uploadProspectus(req, files)).toThrow(
+        new BadRequestException('You can upload up to 10 pages per document.'),
+      );
+      expect(serviceMock.uploadProspectus).not.toHaveBeenCalled();
+    });
+
     it('rejects prospectus files larger than 10MB', () => {
       const files = [
         makeFile({
