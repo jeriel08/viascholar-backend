@@ -17,6 +17,17 @@ import {
   findLatestApprovedShift,
   pruneStalePreShiftSubjects,
 } from '../utils/shift-prospectus.util.js';
+import {
+  cleanupSupersededProspectusDocs,
+  filterSupersededProspectusDocs,
+} from '../utils/prospectus-documents.util.js';
+
+function formatYearLevelOrdinal(level: number): string {
+  if (level === 1) return '1st Year';
+  if (level === 2) return '2nd Year';
+  if (level === 3) return '3rd Year';
+  return `${level}th Year`;
+}
 
 @Injectable()
 export class CoordinatorBaselineService {
@@ -216,7 +227,12 @@ export class CoordinatorBaselineService {
           },
           school_grading_system: scholar.school_grading_system,
           prospectus: activeProspectus,
-          documents: awaitingShiftUpload ? [] : scholar.documents,
+          documents: awaitingShiftUpload
+            ? []
+            : filterSupersededProspectusDocs(
+                scholar.documents,
+                activeProspectus?.document_id,
+              ),
           awaiting_new_prospectus_upload: awaitingShiftUpload,
           metrics: {
             total_subjects: subjects.length,
@@ -404,6 +420,16 @@ export class CoordinatorBaselineService {
     }
 
     const frozenAt = new Date();
+    const prevYearLevel = prospectus.scholar_profile?.current_year_level ?? null;
+    const requestedYearLevel =
+      typeof dto?.updated_year_level === 'number' &&
+      Number.isInteger(dto.updated_year_level) &&
+      dto.updated_year_level >= 1 &&
+      dto.updated_year_level <= 6
+        ? dto.updated_year_level
+        : null;
+    const yearLevelChanged =
+      requestedYearLevel !== null && requestedYearLevel !== prevYearLevel;
 
     const updatedProspectus = await this.prisma.scholarProspectus.update({
       where: { prospectus_id: prospectusId },
@@ -443,6 +469,11 @@ export class CoordinatorBaselineService {
           reviewed_by_employee_id: employee.employee_id,
         },
       });
+      await cleanupSupersededProspectusDocs(
+        this.prisma,
+        prospectus.scholar_profile_id,
+        prospectus.document_id,
+      );
     }
 
     // Update any attached historical CCG documents to VERIFIED
@@ -462,7 +493,12 @@ export class CoordinatorBaselineService {
 
     await this.prisma.scholarProfile.update({
       where: { profile_id: prospectus.scholar_profile_id },
-      data: { academic_baseline_status: 'BASELINE_FROZEN' },
+      data: {
+        academic_baseline_status: 'BASELINE_FROZEN',
+        ...(yearLevelChanged
+          ? { current_year_level: requestedYearLevel }
+          : {}),
+      },
     });
 
     const studentName =
@@ -476,10 +512,14 @@ export class CoordinatorBaselineService {
       ? userRecord.role.charAt(0) + userRecord.role.slice(1).toLowerCase()
       : 'Staff';
 
+    const yearLevelAuditNote = yearLevelChanged
+      ? ` Year level updated: ${prevYearLevel ? formatYearLevelOrdinal(prevYearLevel) : 'Unset'} -> ${formatYearLevelOrdinal(requestedYearLevel)}.`
+      : '';
+
     await this.auditService.log(
       employeeUserId,
       'BASELINE_FROZEN',
-      `${roleLabel} ${employee.first_name} ${employee.last_name} (${employee.title || roleLabel}) froze academic baseline for scholar ${studentName} (Prospectus ID: ${prospectusId}). Remarks: ${dto?.remarks || 'None'}`,
+      `${roleLabel} ${employee.first_name} ${employee.last_name} (${employee.title || roleLabel}) froze academic baseline for scholar ${studentName} (Prospectus ID: ${prospectusId}). Remarks: ${dto?.remarks || 'None'}${yearLevelAuditNote}`,
     );
 
     const payload = {
@@ -492,6 +532,7 @@ export class CoordinatorBaselineService {
       frozenByRole: userRecord?.role || 'COORDINATOR',
       frozenByTitle: employee.title || null,
       academic_baseline_status: 'BASELINE_FROZEN',
+      ...(yearLevelChanged ? { current_year_level: requestedYearLevel } : {}),
     };
 
     if (prospectus.scholar_profile?.user_id) {
@@ -530,9 +571,12 @@ export class CoordinatorBaselineService {
     }
 
     return {
-      message: `Academic baseline for ${studentName} has been frozen and locked successfully.`,
+      message: yearLevelChanged
+        ? `Academic baseline for ${studentName} has been frozen and year level updated to ${formatYearLevelOrdinal(requestedYearLevel)}.`
+        : `Academic baseline for ${studentName} has been frozen and locked successfully.`,
       prospectus: updatedProspectus,
       academic_baseline_status: 'BASELINE_FROZEN',
+      ...(yearLevelChanged ? { current_year_level: requestedYearLevel } : {}),
     };
   }
 

@@ -21,6 +21,7 @@ import {
   archiveProspectusToHistory,
   findLatestApprovedShift,
 } from '../utils/shift-prospectus.util.js';
+import { cleanupSupersededProspectusDocs } from '../utils/prospectus-documents.util.js';
 
 const STOP_WORDS = new Set([
   'in',
@@ -316,6 +317,12 @@ export class BaselineDocumentIngestionService {
     await this.prisma.prospectusSubject.deleteMany({
       where: { prospectus_id: prospectus.prospectus_id },
     });
+
+    await cleanupSupersededProspectusDocs(
+      this.prisma,
+      scholar.profile_id,
+      doc.document_id,
+    );
 
     if (extracted.subjects.length > 0) {
       await this.prisma.prospectusSubject.createMany({

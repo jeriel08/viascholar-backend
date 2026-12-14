@@ -25,6 +25,7 @@ const createPrismaMock = () => ({
     create: vi.fn(),
     update: vi.fn(),
     findMany: vi.fn(),
+    deleteMany: vi.fn(),
   },
   academicChangeRequest: {
     findFirst: vi.fn(),
@@ -167,6 +168,7 @@ describe('BaselineDocumentIngestionService', () => {
     prisma.scholarDocument.create.mockResolvedValue({ document_id: 50 });
     prisma.scholarDocument.update.mockResolvedValue({ document_id: 50 });
     prisma.scholarDocument.findMany.mockResolvedValue([]);
+    prisma.scholarDocument.deleteMany.mockResolvedValue({ count: 0 });
     prisma.academicChangeRequest.findFirst.mockResolvedValue(null);
     prisma.scholarProspectus.upsert.mockResolvedValue({
       prospectus_id: 60,
@@ -470,6 +472,20 @@ describe('BaselineDocumentIngestionService', () => {
       expect(result.academic_baseline_status).toBe(
         'PENDING_COORDINATOR_REVIEW',
       );
+    });
+
+    it('cleans up superseded unverified PROSPECTUS documents after upload', async () => {
+      await service.uploadProspectus(7, files);
+
+      expect(prisma.scholarDocument.deleteMany).toHaveBeenCalledWith({
+        where: {
+          scholar_profile_id: 11,
+          document_type: 'PROSPECTUS',
+          document_id: { not: 50 },
+          status: { not: 'VERIFIED' },
+          prospectus_history: { none: {} },
+        },
+      });
     });
 
     it('skips subject creation when the extraction is empty', async () => {

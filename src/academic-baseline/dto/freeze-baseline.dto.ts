@@ -1,5 +1,5 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsOptional, IsString } from 'class-validator';
+import { IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
 
 export class FreezeBaselineDto {
   @ApiPropertyOptional({
@@ -9,4 +9,17 @@ export class FreezeBaselineDto {
   @IsString()
   @IsOptional()
   remarks?: string;
+
+  @ApiPropertyOptional({
+    example: 4,
+    description:
+      'Optional updated scholar year level (1–6) confirmed by the Coordinator when freezing the baseline',
+    minimum: 1,
+    maximum: 6,
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(6)
+  updated_year_level?: number;
 }

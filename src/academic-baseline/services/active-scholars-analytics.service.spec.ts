@@ -866,5 +866,45 @@ describe('ActiveScholarsAnalyticsService', () => {
         max_curriculum_year: 5,
       });
     });
+
+    it('excludes superseded unverified PROSPECTUS drafts from document metrics and health warnings', async () => {
+      prisma.scholarProfile.findUnique.mockResolvedValue({
+        ...makeScholar({
+          profile_id: 1,
+          current_year_level: 3,
+          academic_baseline_status: 'BASELINE_FROZEN',
+          user: {
+            user_id: 7,
+            email: 'maria@example.com',
+            role: 'SCHOLAR',
+            is_active: true,
+            is_email_verified: true,
+            public_profile: true,
+            created_at: new Date('2025-01-01T00:00:00.000Z'),
+          },
+          prospectus: {
+            prospectus_id: 60,
+            document_id: 50,
+            is_frozen: true,
+            subjects: [makeSubject({ status: 'PASSED', units: 3 })],
+          },
+          documents: [
+            makeDocument({ document_id: 50, document_type: 'PROSPECTUS', status: 'VERIFIED' }),
+            makeDocument({ document_id: 49, document_type: 'PROSPECTUS', status: 'PASSED_PRECHECK' }),
+            makeDocument({ document_id: 48, document_type: 'PROSPECTUS', status: 'PASSED_PRECHECK' }),
+          ],
+          enrollments: [],
+        }),
+      });
+
+      const details = await service.getCoordinatorScholarDetails(1);
+
+      expect(details.documents).toHaveLength(1);
+      expect(details.documents[0].document_id).toBe(50);
+      expect(details.metrics.total_documents).toBe(1);
+      expect(details.metrics.verified_documents).toBe(1);
+      expect(details.metrics.pending_documents).toBe(0);
+      expect(details.metrics.health).toBe('good');
+    });
   });
 });

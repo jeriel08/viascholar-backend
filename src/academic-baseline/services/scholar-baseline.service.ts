@@ -17,6 +17,7 @@ import {
   findLatestApprovedShift,
   pruneStalePreShiftSubjects,
 } from '../utils/shift-prospectus.util.js';
+import { filterSupersededProspectusDocs } from '../utils/prospectus-documents.util.js';
 
 @Injectable()
 export class ScholarBaselineService {
@@ -322,7 +323,10 @@ export class ScholarBaselineService {
           academic_baseline_status: scholar.academic_baseline_status,
           school_grading_system: scholar.school_grading_system,
           prospectus: scholar.prospectus,
-          documents: scholar.documents,
+          documents: filterSupersededProspectusDocs(
+            scholar.documents,
+            scholar.prospectus?.document_id,
+          ),
           metrics: {
             total_subjects: subjects.length,
             total_units: Number(totalUnits.toFixed(1)),

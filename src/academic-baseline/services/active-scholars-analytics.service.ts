@@ -1,6 +1,7 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { evaluateProspectusGraduation } from '../../common/utils/graduation-readiness.util.js';
+import { filterSupersededProspectusDocs } from '../utils/prospectus-documents.util.js';
 
 @Injectable()
 export class ActiveScholarsAnalyticsService {
@@ -140,7 +141,10 @@ export class ActiveScholarsAnalyticsService {
       }
 
       // 2. Documents status
-      const docs = scholar.documents || [];
+      const docs = filterSupersededProspectusDocs(
+        scholar.documents,
+        scholar.prospectus?.document_id,
+      );
       const verifiedDocs = docs.filter((d) => d.status === 'VERIFIED').length;
       const docsText =
         docs.length > 0
@@ -509,11 +513,16 @@ export class ActiveScholarsAnalyticsService {
       }
     }
 
+    const visibleDocuments = filterSupersededProspectusDocs(
+      scholar.documents,
+      scholar.prospectus?.document_id,
+    );
+
     const hasFailedSubject = subjects.some((s) => s.status === 'FAILED');
     const hasAcademicFailure = scholar.grade_reports.some(
       (r) => r.evaluation_flag === 'ACADEMIC_FAILURE',
     );
-    const hasDocumentIssue = scholar.documents.some(
+    const hasDocumentIssue = visibleDocuments.some(
       (d) =>
         d.status === 'NEEDS_REUPLOAD' ||
         d.status === 'REJECTED' ||
@@ -605,7 +614,7 @@ export class ActiveScholarsAnalyticsService {
             })),
           }
         : null,
-      documents: scholar.documents,
+      documents: visibleDocuments,
       disbursements: scholar.disbursements.map((d) => ({
         ...d,
         amount: Number(d.amount),
@@ -641,11 +650,11 @@ export class ActiveScholarsAnalyticsService {
         remaining_units: Number(
           Math.max(0, totalUnits - creditedUnits).toFixed(1),
         ),
-        total_documents: scholar.documents.length,
-        verified_documents: scholar.documents.filter(
+        total_documents: visibleDocuments.length,
+        verified_documents: visibleDocuments.filter(
           (d) => d.status === 'VERIFIED',
         ).length,
-        pending_documents: scholar.documents.filter(
+        pending_documents: visibleDocuments.filter(
           (d) =>
             d.status === 'PENDING' ||
             d.status === 'PASSED_PRECHECK' ||

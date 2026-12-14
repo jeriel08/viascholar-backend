@@ -35,6 +35,7 @@ const createPrismaMock = () => ({
   scholarDocument: {
     update: vi.fn(),
     updateMany: vi.fn(),
+    deleteMany: vi.fn(),
   },
   user: {
     findUnique: vi.fn(),
@@ -188,6 +189,7 @@ describe('CoordinatorBaselineService', () => {
     prisma.prospectusSubject.create.mockResolvedValue({ subject_id: 6 });
     prisma.scholarDocument.update.mockResolvedValue({ document_id: 50 });
     prisma.scholarDocument.updateMany.mockResolvedValue({ count: 1 });
+    prisma.scholarDocument.deleteMany.mockResolvedValue({ count: 0 });
     prisma.user.findUnique.mockResolvedValue({ role: 'COORDINATOR' });
 
     const module: TestingModule = await Test.createTestingModule({
@@ -560,6 +562,76 @@ describe('CoordinatorBaselineService', () => {
       expect(cache.del).not.toHaveBeenCalledWith('baseline:scholar:null');
       expect(cache.del).toHaveBeenCalledWith('baseline:review:11');
     });
+
+    it('updates current_year_level and logs transition when updated_year_level differs from profile', async () => {
+      prisma.scholarProspectus.findUnique.mockResolvedValueOnce(
+        makeFreezeProspectus({
+          scholar_profile: {
+            profile_id: 11,
+            user_id: 7,
+            first_name: 'Juan',
+            last_name: 'Dela Cruz',
+            current_year_level: 1,
+            user: { user_id: 7 },
+          },
+        }),
+      );
+
+      const result = await service.freezeBaseline(2, 60, {
+        updated_year_level: 4,
+      });
+
+      expect(prisma.scholarProfile.update).toHaveBeenCalledWith({
+        where: { profile_id: 11 },
+        data: {
+          academic_baseline_status: 'BASELINE_FROZEN',
+          current_year_level: 4,
+        },
+      });
+      expect(audit.log).toHaveBeenCalledWith(
+        2,
+        'BASELINE_FROZEN',
+        expect.stringContaining('Year level updated: 1st Year -> 4th Year.'),
+      );
+      expect(events.emitToStaff).toHaveBeenCalledWith(
+        'baseline:frozen',
+        objectMatching({
+          current_year_level: 4,
+        }),
+      );
+      expect(result.current_year_level).toBe(4);
+      expect(result.message).toContain('year level updated to 4th Year');
+    });
+
+    it('does not mutate current_year_level when updated_year_level already matches profile', async () => {
+      prisma.scholarProspectus.findUnique.mockResolvedValueOnce(
+        makeFreezeProspectus({
+          scholar_profile: {
+            profile_id: 11,
+            user_id: 7,
+            first_name: 'Juan',
+            last_name: 'Dela Cruz',
+            current_year_level: 1,
+            user: { user_id: 7 },
+          },
+        }),
+      );
+
+      const result = await service.freezeBaseline(2, 60, {
+        updated_year_level: 1,
+      });
+
+      expect(prisma.scholarProfile.update).toHaveBeenCalledWith({
+        where: { profile_id: 11 },
+        data: { academic_baseline_status: 'BASELINE_FROZEN' },
+      });
+      expect(audit.log).not.toHaveBeenCalledWith(
+        2,
+        'BASELINE_FROZEN',
+        expect.stringContaining('Year level updated'),
+      );
+      expect(result.current_year_level).toBeUndefined();
+    });
   });
 
   describe('unfreezeBaseline', () => {
@@ -777,6 +849,33 @@ describe('CoordinatorBaselineService', () => {
       expect(result.metrics.total_subjects).toBe(1);
       expect(result.metrics.total_units).toBe(4);
       expect(cache.del).toHaveBeenCalledWith('baseline:scholar:7');
+    });
+
+    it('hides superseded unverified PROSPECTUS docs in getCoordinatorBaselineReview and cleans them on freeze', async () => {
+      prisma.scholarProfile.findUnique.mockResolvedValueOnce(
+        makeReviewScholar({
+          documents: [
+            { document_id: 50, document_type: 'PROSPECTUS', status: 'PASSED_PRECHECK' },
+            { document_id: 49, document_type: 'PROSPECTUS', status: 'PASSED_PRECHECK' },
+            { document_id: 48, document_type: 'PROSPECTUS', status: 'VERIFIED' },
+            { document_id: 47, document_type: 'HISTORICAL_CCG', status: 'PASSED_PRECHECK' },
+          ],
+        }),
+      );
+
+      const review = await service.getCoordinatorBaselineReview(11);
+      expect(review.documents.map((d) => d.document_id)).toEqual([50, 48, 47]);
+
+      await service.freezeBaseline(2, 60, {});
+      expect(prisma.scholarDocument.deleteMany).toHaveBeenCalledWith({
+        where: {
+          scholar_profile_id: 11,
+          document_type: 'PROSPECTUS',
+          document_id: { not: 50 },
+          status: { not: 'VERIFIED' },
+          prospectus_history: { none: {} },
+        },
+      });
     });
   });
 });
