@@ -10,8 +10,10 @@ import { AuditService } from '../../audit/audit.service.js';
 import { EventsGateway } from '../../events/events.gateway.js';
 import { BatchUpdateSubjectsDto } from '../dto/batch-update-subjects.dto.js';
 import { FreezeBaselineDto } from '../dto/freeze-baseline.dto.js';
+import { RequestProspectusReuploadDto } from '../dto/request-prospectus-reupload.dto.js';
 import { AppCacheService } from '../../common/cache/app-cache.service.js';
 import { jwtUserCacheKey } from '../../auth/strategies/jwt.strategy.js';
+import { NotificationsService } from '../../notifications/notifications.service.js';
 import { ProspectusTransitionService } from '../../documents/services/prospectus-transition.service.js';
 import {
   findLatestApprovedShift,
@@ -22,11 +24,58 @@ import {
   filterSupersededProspectusDocs,
 } from '../utils/prospectus-documents.util.js';
 
-function formatYearLevelOrdinal(level: number): string {
-  if (level === 1) return '1st Year';
-  if (level === 2) return '2nd Year';
-  if (level === 3) return '3rd Year';
-  return `${level}th Year`;
+function countTorCourses(doc: {
+  confirmed_data?: unknown;
+  extracted_data?: unknown;
+}): number {
+  const confirmed =
+    doc.confirmed_data && typeof doc.confirmed_data === 'object'
+      ? (doc.confirmed_data as Record<string, unknown>)
+      : null;
+  const extracted =
+    doc.extracted_data && typeof doc.extracted_data === 'object'
+      ? (doc.extracted_data as Record<string, unknown>)
+      : null;
+
+  const rawItems = Array.isArray(confirmed?.grade_items)
+    ? confirmed.grade_items
+    : Array.isArray(extracted?.grades)
+      ? extracted.grades
+      : [];
+
+  return rawItems.filter((item) => {
+    if (!item || typeof item !== 'object') return false;
+    const row = item as Record<string, unknown>;
+    return Boolean(
+      row.subject_code ||
+        row.subject_name ||
+        (row.grade !== null && row.grade !== undefined && row.grade !== ''),
+    );
+  }).length;
+}
+
+function selectApplicationTorDocument<
+  T extends {
+    document_id: number;
+    document_type?: string | null;
+    status?: string | null;
+    file_name?: string | null;
+    confirmed_data?: unknown;
+    extracted_data?: unknown;
+  },
+>(docs: T[] | null | undefined): T | null {
+  if (!docs || docs.length === 0) return null;
+  const torDocs = docs.filter(
+    (d) =>
+      /^(tor|transcript)/i.test((d.document_type || '').trim()) &&
+      d.status !== 'REJECTED',
+  );
+  if (torDocs.length === 0) return null;
+  return (
+    torDocs.find((d) => d.status === 'VERIFIED') ??
+    torDocs.find((d) => d.status === 'STUDENT_CONFIRMED') ??
+    torDocs[0]
+  );
 }
 
 @Injectable()
@@ -40,6 +89,8 @@ export class CoordinatorBaselineService {
     private readonly cacheService: AppCacheService,
     @Optional()
     private readonly prospectusTransitionService?: ProspectusTransitionService,
+    @Optional()
+    private readonly notificationsService?: NotificationsService,
   ) {}
 
   private async isAwaitingShiftProspectusUpload(
@@ -160,7 +211,13 @@ export class CoordinatorBaselineService {
             documents: {
               where: {
                 document_type: {
-                  in: ['PROSPECTUS', 'HISTORICAL_CCG', 'TOR', 'GRADE_SLIP'],
+                  in: [
+                    'PROSPECTUS',
+                    'HISTORICAL_CCG',
+                    'TOR',
+                    'Transcript of Records',
+                    'GRADE_SLIP',
+                  ],
                 },
               },
               orderBy: { uploaded_at: 'desc' },
@@ -203,16 +260,28 @@ export class CoordinatorBaselineService {
         let totalUnits = 0;
         let creditedUnits = 0;
         let untakenUnits = 0;
+        let prospectusCreditedCount = 0;
 
         for (const sub of subjects) {
           const u = Number(sub.units) || 0;
           totalUnits += u;
           if (sub.status === 'CREDITED' || sub.status === 'PASSED') {
             creditedUnits += u;
+            prospectusCreditedCount += 1;
           } else {
             untakenUnits += u;
           }
         }
+
+        const visibleDocuments = awaitingShiftUpload
+          ? []
+          : filterSupersededProspectusDocs(
+              scholar.documents,
+              activeProspectus?.document_id,
+            );
+
+        const torDoc = selectApplicationTorDocument(scholar.documents);
+        const torCourseCount = torDoc ? countTorCourses(torDoc) : 0;
 
         return {
           scholar_profile: {
@@ -227,13 +296,18 @@ export class CoordinatorBaselineService {
           },
           school_grading_system: scholar.school_grading_system,
           prospectus: activeProspectus,
-          documents: awaitingShiftUpload
-            ? []
-            : filterSupersededProspectusDocs(
-                scholar.documents,
-                activeProspectus?.document_id,
-              ),
+          documents: visibleDocuments,
           awaiting_new_prospectus_upload: awaitingShiftUpload,
+          tor_cross_check: torDoc
+            ? {
+                document_id: torDoc.document_id,
+                file_name: torDoc.file_name ?? null,
+                status: torDoc.status,
+                tor_course_count: torCourseCount,
+                prospectus_credited_count: prospectusCreditedCount,
+                difference: prospectusCreditedCount - torCourseCount,
+              }
+            : null,
           metrics: {
             total_subjects: subjects.length,
             total_units: Number(totalUnits.toFixed(1)),
@@ -420,16 +494,6 @@ export class CoordinatorBaselineService {
     }
 
     const frozenAt = new Date();
-    const prevYearLevel = prospectus.scholar_profile?.current_year_level ?? null;
-    const requestedYearLevel =
-      typeof dto?.updated_year_level === 'number' &&
-      Number.isInteger(dto.updated_year_level) &&
-      dto.updated_year_level >= 1 &&
-      dto.updated_year_level <= 6
-        ? dto.updated_year_level
-        : null;
-    const yearLevelChanged =
-      requestedYearLevel !== null && requestedYearLevel !== prevYearLevel;
 
     const updatedProspectus = await this.prisma.scholarProspectus.update({
       where: { prospectus_id: prospectusId },
@@ -491,14 +555,25 @@ export class CoordinatorBaselineService {
       });
     }
 
+    const previousYearLevel =
+      prospectus.scholar_profile.current_year_level ?? null;
+    const updatedYearLevel =
+      typeof dto?.updated_year_level === 'number' &&
+      dto.updated_year_level !== previousYearLevel
+        ? dto.updated_year_level
+        : undefined;
+
+    const profileUpdateData: {
+      academic_baseline_status: 'BASELINE_FROZEN';
+      current_year_level?: number;
+    } = { academic_baseline_status: 'BASELINE_FROZEN' };
+    if (updatedYearLevel !== undefined) {
+      profileUpdateData.current_year_level = updatedYearLevel;
+    }
+
     await this.prisma.scholarProfile.update({
       where: { profile_id: prospectus.scholar_profile_id },
-      data: {
-        academic_baseline_status: 'BASELINE_FROZEN',
-        ...(yearLevelChanged
-          ? { current_year_level: requestedYearLevel }
-          : {}),
-      },
+      data: profileUpdateData,
     });
 
     const studentName =
@@ -512,14 +587,15 @@ export class CoordinatorBaselineService {
       ? userRecord.role.charAt(0) + userRecord.role.slice(1).toLowerCase()
       : 'Staff';
 
-    const yearLevelAuditNote = yearLevelChanged
-      ? ` Year level updated: ${prevYearLevel ? formatYearLevelOrdinal(prevYearLevel) : 'Unset'} -> ${formatYearLevelOrdinal(requestedYearLevel)}.`
-      : '';
+    const yearLevelAuditSuffix =
+      updatedYearLevel !== undefined
+        ? ` Year level updated from ${previousYearLevel ?? 'unset'} to ${updatedYearLevel}.`
+        : '';
 
     await this.auditService.log(
       employeeUserId,
       'BASELINE_FROZEN',
-      `${roleLabel} ${employee.first_name} ${employee.last_name} (${employee.title || roleLabel}) froze academic baseline for scholar ${studentName} (Prospectus ID: ${prospectusId}). Remarks: ${dto?.remarks || 'None'}${yearLevelAuditNote}`,
+      `${roleLabel} ${employee.first_name} ${employee.last_name} (${employee.title || roleLabel}) froze academic baseline for scholar ${studentName} (Prospectus ID: ${prospectusId}). Remarks: ${dto?.remarks || 'None'}${yearLevelAuditSuffix}`,
     );
 
     const payload = {
@@ -532,7 +608,9 @@ export class CoordinatorBaselineService {
       frozenByRole: userRecord?.role || 'COORDINATOR',
       frozenByTitle: employee.title || null,
       academic_baseline_status: 'BASELINE_FROZEN',
-      ...(yearLevelChanged ? { current_year_level: requestedYearLevel } : {}),
+      ...(updatedYearLevel !== undefined
+        ? { updated_year_level: updatedYearLevel }
+        : {}),
     };
 
     if (prospectus.scholar_profile?.user_id) {
@@ -572,12 +650,12 @@ export class CoordinatorBaselineService {
     }
 
     return {
-      message: yearLevelChanged
-        ? `Academic baseline for ${studentName} has been frozen and year level updated to ${formatYearLevelOrdinal(requestedYearLevel)}.`
-        : `Academic baseline for ${studentName} has been frozen and locked successfully.`,
+      message: `Academic baseline for ${studentName} has been frozen and locked successfully.`,
       prospectus: updatedProspectus,
       academic_baseline_status: 'BASELINE_FROZEN',
-      ...(yearLevelChanged ? { current_year_level: requestedYearLevel } : {}),
+      ...(updatedYearLevel !== undefined
+        ? { updated_year_level: updatedYearLevel }
+        : {}),
     };
   }
 
@@ -642,6 +720,150 @@ export class CoordinatorBaselineService {
       message: 'Academic baseline unlocked for edits.',
       prospectus: updated,
       academic_baseline_status: 'PENDING_COORDINATOR_REVIEW',
+    };
+  }
+
+  // 6. Coordinator / Grantor: Request scholar to re-upload a mismatched/invalid prospectus
+  async requestProspectusReupload(
+    employeeUserId: number,
+    prospectusId: number,
+    dto: RequestProspectusReuploadDto,
+  ) {
+    const trimmedReason = (dto?.reason || '').trim();
+    if (!trimmedReason) {
+      throw new BadRequestException('A re-upload reason is required.');
+    }
+
+    const employee = await this.prisma.employee.findUnique({
+      where: { user_id: employeeUserId },
+    });
+    if (!employee) throw new NotFoundException('Employee profile not found.');
+
+    const prospectus = await this.prisma.scholarProspectus.findUnique({
+      where: { prospectus_id: prospectusId },
+      include: {
+        document: true,
+        scholar_profile: true,
+      },
+    });
+
+    if (!prospectus) {
+      throw new NotFoundException(`Prospectus ID ${prospectusId} not found.`);
+    }
+
+    if (prospectus.is_frozen) {
+      throw new BadRequestException(
+        'Cannot request re-upload on a frozen baseline. Please unlock it first.',
+      );
+    }
+
+    const latestApprovedShift = await findLatestApprovedShift(
+      this.prisma,
+      prospectus.scholar_profile_id,
+    );
+    const shiftReviewedMs = latestApprovedShift?.reviewed_at
+      ? new Date(latestApprovedShift.reviewed_at).getTime()
+      : 0;
+    const docUploadedMs = prospectus.document?.uploaded_at
+      ? new Date(prospectus.document.uploaded_at).getTime()
+      : 0;
+
+    const isShiftFlow =
+      prospectus.scholar_profile?.academic_baseline_status ===
+        'PENDING_SHIFT_PROSPECTUS' ||
+      (shiftReviewedMs > 0 && docUploadedMs > shiftReviewedMs);
+    const nextStatus = isShiftFlow
+      ? 'PENDING_SHIFT_PROSPECTUS'
+      : 'PENDING_PROSPECTUS';
+
+    if (prospectus.document_id) {
+      await this.prisma.scholarDocument.update({
+        where: { document_id: prospectus.document_id },
+        data: {
+          status: 'NEEDS_REUPLOAD',
+          rejection_reason: trimmedReason,
+          reviewed_by_employee_id: employee.employee_id,
+        },
+      });
+    }
+
+    const updatedProspectus = await this.prisma.scholarProspectus.update({
+      where: { prospectus_id: prospectusId },
+      data: {
+        is_frozen: false,
+        status: 'DRAFT',
+      },
+    });
+
+    await this.prisma.scholarProfile.update({
+      where: { profile_id: prospectus.scholar_profile_id },
+      data: { academic_baseline_status: nextStatus },
+    });
+
+    const studentName =
+      `${prospectus.scholar_profile?.first_name || ''} ${prospectus.scholar_profile?.last_name || ''}`.trim() ||
+      'Scholar';
+
+    await this.auditService.log(
+      employeeUserId,
+      'BASELINE_REUPLOAD_REQUESTED',
+      `Staff ${employee.first_name} ${employee.last_name} requested prospectus re-upload for ${studentName} (Prospectus ID: ${prospectusId}). Reason: ${trimmedReason}`,
+    );
+
+    if (prospectus.scholar_profile?.user_id) {
+      await this.cacheService.del(
+        `baseline:scholar:${prospectus.scholar_profile.user_id}`,
+      );
+      await this.cacheService.del(
+        `dashboard:scholar:${prospectus.scholar_profile.user_id}`,
+      );
+      await this.cacheService?.del?.(
+        jwtUserCacheKey(prospectus.scholar_profile.user_id),
+      );
+    }
+    await this.cacheService.del(
+      `baseline:review:${prospectus.scholar_profile_id}`,
+    );
+    await this.cacheService.delPattern('dashboard:coordinator:');
+    await this.cacheService.delPattern('deadlines:');
+
+    const eventPayload = {
+      prospectusId,
+      scholarProfileId: prospectus.scholar_profile_id,
+      reason: trimmedReason,
+      academic_baseline_status: nextStatus,
+    };
+
+    this.eventsGateway.emitToStaff('baseline:reupload_requested', eventPayload);
+    if (prospectus.scholar_profile?.user_id) {
+      this.eventsGateway.emitToUser(
+        prospectus.scholar_profile.user_id,
+        'baseline:reupload_requested',
+        eventPayload,
+      );
+
+      try {
+        await this.notificationsService?.notifyUser(
+          prospectus.scholar_profile.user_id,
+          {
+            title: 'Prospectus Re-upload Requested',
+            message: `Please upload a corrected curriculum prospectus. Note: ${trimmedReason}`,
+            category: 'system',
+            link: isShiftFlow ? '/scholarProspectus' : '/scholar-onboarding',
+          },
+        );
+      } catch (err) {
+        this.logger.warn(
+          `Failed to send prospectus re-upload notification: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+
+    return {
+      message: `Prospectus re-upload requested for ${studentName}.`,
+      prospectus: updatedProspectus,
+      academic_baseline_status: nextStatus,
+      reason: trimmedReason,
     };
   }
 }

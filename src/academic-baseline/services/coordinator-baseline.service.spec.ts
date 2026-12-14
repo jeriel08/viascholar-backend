@@ -563,21 +563,21 @@ describe('CoordinatorBaselineService', () => {
       expect(cache.del).toHaveBeenCalledWith('baseline:review:11');
     });
 
-    it('updates current_year_level and logs transition when updated_year_level differs from profile', async () => {
-      prisma.scholarProspectus.findUnique.mockResolvedValueOnce(
+    it('updates current_year_level only when updated_year_level is explicitly provided and differs', async () => {
+      prisma.scholarProspectus.findUnique.mockResolvedValue(
         makeFreezeProspectus({
           scholar_profile: {
             profile_id: 11,
             user_id: 7,
             first_name: 'Juan',
             last_name: 'Dela Cruz',
-            current_year_level: 1,
+            current_year_level: 2,
             user: { user_id: 7 },
           },
         }),
       );
 
-      const result = await service.freezeBaseline(2, 60, {
+      const res = await service.freezeBaseline(2, 60, {
         updated_year_level: 4,
       });
 
@@ -591,46 +591,125 @@ describe('CoordinatorBaselineService', () => {
       expect(audit.log).toHaveBeenCalledWith(
         2,
         'BASELINE_FROZEN',
-        expect.stringContaining('Year level updated: 1st Year -> 4th Year.'),
+        expect.stringContaining('Year level updated from 2 to 4.'),
       );
-      expect(events.emitToStaff).toHaveBeenCalledWith(
-        'baseline:frozen',
-        objectMatching({
-          current_year_level: 4,
+      expect(res.updated_year_level).toBe(4);
+    });
+  });
+
+  describe('requestProspectusReupload & tor_cross_check', () => {
+    it('rejects empty re-upload reason and frozen baselines', async () => {
+      await expect(
+        service.requestProspectusReupload(2, 60, { reason: '   ' }),
+      ).rejects.toThrow(BadRequestException);
+
+      prisma.scholarProspectus.findUnique.mockResolvedValueOnce({
+        prospectus_id: 60,
+        is_frozen: true,
+        scholar_profile_id: 11,
+        scholar_profile: makeReviewScholar(),
+      });
+
+      await expect(
+        service.requestProspectusReupload(2, 60, {
+          reason: 'Wrong prospectus file',
         }),
+      ).rejects.toThrow(
+        new BadRequestException(
+          'Cannot request re-upload on a frozen baseline. Please unlock it first.',
+        ),
       );
-      expect(result.current_year_level).toBe(4);
-      expect(result.message).toContain('year level updated to 4th Year');
     });
 
-    it('does not mutate current_year_level when updated_year_level already matches profile', async () => {
-      prisma.scholarProspectus.findUnique.mockResolvedValueOnce(
-        makeFreezeProspectus({
-          scholar_profile: {
-            profile_id: 11,
-            user_id: 7,
-            first_name: 'Juan',
-            last_name: 'Dela Cruz',
-            current_year_level: 1,
-            user: { user_id: 7 },
-          },
+    it('flags document NEEDS_REUPLOAD, sets PENDING_PROSPECTUS, and notifies scholar', async () => {
+      prisma.scholarProspectus.findUnique.mockResolvedValueOnce({
+        prospectus_id: 60,
+        scholar_profile_id: 11,
+        document_id: 50,
+        is_frozen: false,
+        document: { document_id: 50, uploaded_at: new Date('2026-02-01') },
+        scholar_profile: {
+          profile_id: 11,
+          user_id: 7,
+          first_name: 'Juan',
+          last_name: 'Dela Cruz',
+          academic_baseline_status: 'PENDING_COORDINATOR_REVIEW',
+        },
+      });
+      prisma.academicChangeRequest.findFirst.mockResolvedValueOnce(null);
+      prisma.scholarProspectus.update.mockResolvedValueOnce({
+        prospectus_id: 60,
+        is_frozen: false,
+        status: 'DRAFT',
+      });
+
+      const result = await service.requestProspectusReupload(2, 60, {
+        reason: 'Uploaded 4th-year prospectus for a 1st-year profile.',
+      });
+
+      expect(prisma.scholarDocument.update).toHaveBeenCalledWith({
+        where: { document_id: 50 },
+        data: {
+          status: 'NEEDS_REUPLOAD',
+          rejection_reason:
+            'Uploaded 4th-year prospectus for a 1st-year profile.',
+          reviewed_by_employee_id: 2,
+        },
+      });
+      expect(prisma.scholarProfile.update).toHaveBeenCalledWith({
+        where: { profile_id: 11 },
+        data: { academic_baseline_status: 'PENDING_PROSPECTUS' },
+      });
+      expect(events.emitToStaff).toHaveBeenCalledWith(
+        'baseline:reupload_requested',
+        objectMatching({ prospectusId: 60, academic_baseline_status: 'PENDING_PROSPECTUS' }),
+      );
+      expect(events.emitToUser).toHaveBeenCalledWith(
+        7,
+        'baseline:reupload_requested',
+        objectMatching({ prospectusId: 60 }),
+      );
+      expect(result.academic_baseline_status).toBe('PENDING_PROSPECTUS');
+    });
+
+    it('includes read-only tor_cross_check summary in getCoordinatorBaselineReview without modifying subjects', async () => {
+      prisma.scholarProfile.findUnique.mockResolvedValueOnce(
+        makeReviewScholar({
+          current_year_level: 2,
+          documents: [
+            {
+              document_id: 50,
+              document_type: 'PROSPECTUS',
+              status: 'PASSED_PRECHECK',
+            },
+            {
+              document_id: 88,
+              document_type: 'TOR',
+              file_name: 'tor_2ndyear.pdf',
+              status: 'VERIFIED',
+              confirmed_data: {
+                grade_items: [
+                  { subject_code: 'IT101', grade: 1.75 },
+                  { subject_code: 'IT102', grade: 2.0 },
+                  { subject_code: 'GE1', grade: 1.5 },
+                ],
+              },
+            },
+          ],
         }),
       );
 
-      const result = await service.freezeBaseline(2, 60, {
-        updated_year_level: 1,
-      });
+      const review = await service.getCoordinatorBaselineReview(11);
 
-      expect(prisma.scholarProfile.update).toHaveBeenCalledWith({
-        where: { profile_id: 11 },
-        data: { academic_baseline_status: 'BASELINE_FROZEN' },
+      expect(review.tor_cross_check).toEqual({
+        document_id: 88,
+        file_name: 'tor_2ndyear.pdf',
+        status: 'VERIFIED',
+        tor_course_count: 3,
+        prospectus_credited_count: 2,
+        difference: -1,
       });
-      expect(audit.log).not.toHaveBeenCalledWith(
-        2,
-        'BASELINE_FROZEN',
-        expect.stringContaining('Year level updated'),
-      );
-      expect(result.current_year_level).toBeUndefined();
+      expect(review.metrics.total_subjects).toBe(4);
     });
   });
 

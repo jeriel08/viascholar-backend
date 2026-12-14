@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { SelectSchoolDto } from './dto/select-school.dto.js';
 import { BatchUpdateSubjectsDto } from './dto/batch-update-subjects.dto.js';
 import { FreezeBaselineDto } from './dto/freeze-baseline.dto.js';
+import { RequestProspectusReuploadDto } from './dto/request-prospectus-reupload.dto.js';
 import { ScholarBaselineService } from './services/scholar-baseline.service.js';
 import { BaselineDocumentIngestionService } from './services/baseline-document-ingestion.service.js';
 import { CoordinatorBaselineService } from './services/coordinator-baseline.service.js';
@@ -131,6 +132,19 @@ export class AcademicBaselineService {
     return this.coordinatorBaselineService.unfreezeBaseline(
       employeeUserId,
       prospectusId,
+    );
+  }
+
+  // 11b. Coordinator / Grantor: Request Prospectus Re-upload
+  async requestProspectusReupload(
+    employeeUserId: number,
+    prospectusId: number,
+    dto: RequestProspectusReuploadDto,
+  ) {
+    return this.coordinatorBaselineService.requestProspectusReupload(
+      employeeUserId,
+      prospectusId,
+      dto,
     );
   }
 

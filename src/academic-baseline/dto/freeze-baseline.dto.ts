@@ -11,15 +11,13 @@ export class FreezeBaselineDto {
   remarks?: string;
 
   @ApiPropertyOptional({
-    example: 4,
+    example: 3,
     description:
-      'Optional updated scholar year level (1–6) confirmed by the Coordinator when freezing the baseline',
-    minimum: 1,
-    maximum: 6,
+      'Optional corrected scholar year level (1 to 6) to save when freezing the baseline',
   })
-  @IsOptional()
   @IsInt()
   @Min(1)
   @Max(6)
+  @IsOptional()
   updated_year_level?: number;
 }

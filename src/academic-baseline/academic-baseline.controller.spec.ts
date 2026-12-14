@@ -49,6 +49,7 @@ describe('AcademicBaselineController', () => {
       coordinatorUpdateSubjects: vi.fn(),
       freezeBaseline: vi.fn(),
       unfreezeBaseline: vi.fn(),
+      requestProspectusReupload: vi.fn(),
     };
     changeRequestMock = {
       getEligibility: vi.fn(),
@@ -309,6 +310,19 @@ describe('AcademicBaselineController', () => {
       await controller.unfreezeBaseline(coordinatorReq, 55);
 
       expect(serviceMock.unfreezeBaseline).toHaveBeenCalledWith(2, 55);
+    });
+
+    it('delegates requestProspectusReupload with user, prospectus id, and DTO', async () => {
+      const coordinatorReq = makeRequest(2, 'COORDINATOR');
+      const dto = { reason: 'Please re-upload correct 1st-year prospectus' };
+
+      await controller.requestProspectusReupload(coordinatorReq, 55, dto);
+
+      expect(serviceMock.requestProspectusReupload).toHaveBeenCalledWith(
+        2,
+        55,
+        dto,
+      );
     });
 
     it('delegates getScholarDetails with scholar profile id', async () => {

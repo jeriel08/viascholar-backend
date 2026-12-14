@@ -37,6 +37,7 @@ import {
 import { SelectSchoolDto } from './dto/select-school.dto.js';
 import { BatchUpdateSubjectsDto } from './dto/batch-update-subjects.dto.js';
 import { FreezeBaselineDto } from './dto/freeze-baseline.dto.js';
+import { RequestProspectusReuploadDto } from './dto/request-prospectus-reupload.dto.js';
 
 interface AuthenticatedRequest {
   user: {
@@ -313,6 +314,24 @@ export class AcademicBaselineController {
     return this.baselineService.unfreezeBaseline(
       req.user.user_id,
       prospectusId,
+    );
+  }
+
+  @Post('coordinator/request-reupload/:prospectusId')
+  @Roles(Role.ADMIN, Role.GRANTOR, Role.COORDINATOR)
+  @ApiOperation({
+    summary:
+      'Coordinator / Grantor flags a mismatched prospectus and requests re-upload from scholar',
+  })
+  requestProspectusReupload(
+    @Request() req: AuthenticatedRequest,
+    @Param('prospectusId', ParseIntPipe) prospectusId: number,
+    @Body() dto: RequestProspectusReuploadDto,
+  ) {
+    return this.baselineService.requestProspectusReupload(
+      req.user.user_id,
+      prospectusId,
+      dto,
     );
   }
 
