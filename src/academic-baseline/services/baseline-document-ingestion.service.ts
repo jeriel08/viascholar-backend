@@ -153,6 +153,8 @@ export class BaselineDocumentIngestionService {
 
     const isShiftUpload =
       scholar.academic_baseline_status === 'PENDING_SHIFT_PROSPECTUS';
+    const isPendingCoordinatorReview =
+      scholar.academic_baseline_status === 'PENDING_COORDINATOR_REVIEW';
 
     if (scholar.prospectus?.is_frozen && !isShiftUpload) {
       throw new ForbiddenException(
@@ -289,7 +291,7 @@ export class BaselineDocumentIngestionService {
         total_units: extracted.total_units
           ? Number(extracted.total_units)
           : undefined,
-        status: 'DRAFT',
+        status: isPendingCoordinatorReview ? 'PENDING_REVIEW' : 'DRAFT',
       },
       update: {
         document_id: doc.document_id,
@@ -300,7 +302,7 @@ export class BaselineDocumentIngestionService {
         total_units: extracted.total_units
           ? Number(extracted.total_units)
           : undefined,
-        status: 'DRAFT',
+        status: isPendingCoordinatorReview ? 'PENDING_REVIEW' : 'DRAFT',
         ...(isShiftUpload
           ? {
               is_frozen: false,
@@ -345,9 +347,10 @@ export class BaselineDocumentIngestionService {
       },
     });
 
-    const nextStatus =
-      scholar.academic_baseline_status === 'PENDING_SHIFT_PROSPECTUS'
-        ? 'PENDING_SHIFT_PROSPECTUS'
+    const nextStatus = isShiftUpload
+      ? 'PENDING_SHIFT_PROSPECTUS'
+      : isPendingCoordinatorReview
+        ? 'PENDING_COORDINATOR_REVIEW'
         : 'PENDING_HISTORICAL_CCG';
 
     await this.prisma.scholarProfile.update({
@@ -358,7 +361,9 @@ export class BaselineDocumentIngestionService {
     await this.auditService.log(
       userId,
       'PROSPECTUS_UPLOADED',
-      `Scholar uploaded prospectus. Extracted ${extracted.subjects.length} subjects (Total units: ${extracted.total_units}).`,
+      isPendingCoordinatorReview
+        ? `Scholar replaced prospectus while under Coordinator review. Extracted ${extracted.subjects.length} subjects (Total units: ${extracted.total_units}).`
+        : `Scholar uploaded prospectus. Extracted ${extracted.subjects.length} subjects (Total units: ${extracted.total_units}).`,
     );
 
     const fullProspectus = await this.prisma.scholarProspectus.findUnique({

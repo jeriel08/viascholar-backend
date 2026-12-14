@@ -447,6 +447,31 @@ describe('BaselineDocumentIngestionService', () => {
       expect(deleteArg?.where).not.toHaveProperty('status');
     });
 
+    it('preserves PENDING_COORDINATOR_REVIEW status when replacing an unfrozen prospectus under review', async () => {
+      prisma.scholarProfile.findUnique.mockResolvedValueOnce(
+        makeScholar({ academic_baseline_status: 'PENDING_COORDINATOR_REVIEW' }),
+      );
+
+      const result = await service.uploadProspectus(7, files);
+
+      expect(prisma.scholarProspectus.upsert).toHaveBeenCalledWith(
+        objectMatching({
+          create: objectMatching({ status: 'PENDING_REVIEW' }),
+          update: objectMatching({ status: 'PENDING_REVIEW' }),
+        }),
+      );
+      expect(prisma.prospectusSubject.deleteMany).toHaveBeenCalledWith({
+        where: { prospectus_id: 60 },
+      });
+      expect(prisma.scholarProfile.update).toHaveBeenCalledWith({
+        where: { profile_id: 11 },
+        data: { academic_baseline_status: 'PENDING_COORDINATOR_REVIEW' },
+      });
+      expect(result.academic_baseline_status).toBe(
+        'PENDING_COORDINATOR_REVIEW',
+      );
+    });
+
     it('skips subject creation when the extraction is empty', async () => {
       ocr.processProspectusExtraction.mockResolvedValue({
         course_name: undefined,
