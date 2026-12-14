@@ -22,7 +22,8 @@ export type DeadlineLockReason =
   | 'APPEAL_PENDING'
   | 'DISCONTINUED'
   | 'ACADEMIC_SHIFT_IN_PROGRESS'
-  | 'SHIFT_REQUEST_PENDING';
+  | 'SHIFT_REQUEST_PENDING'
+  | 'BASELINE_PENDING';
 
 export interface DeadlineLockInfo {
   reason: DeadlineLockReason;
@@ -169,6 +170,10 @@ export interface ScholarComplianceInput {
     requested_school_name?: string | null;
     created_at?: Date | string | null;
     reviewed_at?: Date | string | null;
+  }>;
+  contracts?: Array<{
+    signed_at?: Date | string | null;
+    status?: string | null;
   }>;
 }
 
@@ -470,6 +475,27 @@ export function computeSubmissionLateness(
   };
 }
 
+function resolveScholarAdmittedAt(
+  scholar: ScholarComplianceInput,
+): Date | null {
+  let earliest: Date | null = null;
+  for (const contract of scholar.contracts || []) {
+    const signedAt = parseValidDate(contract?.signed_at);
+    if (!signedAt) continue;
+    if (!earliest || signedAt.getTime() < earliest.getTime()) {
+      earliest = signedAt;
+    }
+  }
+  return earliest;
+}
+
+const PENDING_INITIAL_BASELINE_STATUSES = new Set([
+  'PENDING_SCHOOL_SELECTION',
+  'PENDING_PROSPECTUS',
+  'PENDING_HISTORICAL_CCG',
+  'PENDING_COORDINATOR_REVIEW',
+]);
+
 export function detectScholarDeadlineLock(
   scholar: ScholarComplianceInput,
   requirementType: string,
@@ -525,6 +551,25 @@ export function detectScholarDeadlineLock(
       label: 'Shift Prospectus Pending',
       detail:
         'On Hold — Program shift / school transfer prospectus pending upload & verification',
+    };
+  }
+
+  const isBaselinePending =
+    Boolean(scholar.academic_baseline_status) &&
+    PENDING_INITIAL_BASELINE_STATUSES.has(scholar.academic_baseline_status!) &&
+    !scholar.prospectus?.is_frozen;
+
+  if (isBaselinePending) {
+    return {
+      reason: 'BASELINE_PENDING',
+      label:
+        scholar.academic_baseline_status === 'PENDING_COORDINATOR_REVIEW'
+          ? 'Baseline Under Review'
+          : 'Baseline Onboarding Pending',
+      detail:
+        scholar.academic_baseline_status === 'PENDING_COORDINATOR_REVIEW'
+          ? 'On Hold — Awaiting Coordinator verification of academic baseline before submissions unlock'
+          : 'On Hold — Complete academic baseline onboarding before term submissions unlock',
     };
   }
 
@@ -853,6 +898,17 @@ export function evaluateScholarRequirementStatus(params: {
           ongoingEnrollment.status === 'PENDING_REVIEW'
             ? `Enrollment in review (A.Y. ${ongoingEnrollment.academic_year} ${ongoingEnrollment.semester})`
             : `Currently enrolled (A.Y. ${ongoingEnrollment.academic_year} ${ongoingEnrollment.semester} · awaiting grades)`,
+        effective_due_date: timing.effectiveDueDate.toISOString(),
+        days_remaining: 0,
+        days_overdue: 0,
+      };
+    }
+
+    const admittedAt = resolveScholarAdmittedAt(scholar);
+    if (admittedAt && admittedAt.getTime() > timing.effectiveDueDate.getTime()) {
+      return {
+        status: 'NOT_APPLICABLE',
+        status_detail: 'Admitted as scholar after this deadline passed',
         effective_due_date: timing.effectiveDueDate.toISOString(),
         days_remaining: 0,
         days_overdue: 0,

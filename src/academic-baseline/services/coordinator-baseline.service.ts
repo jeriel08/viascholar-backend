@@ -550,6 +550,7 @@ export class CoordinatorBaselineService {
       `baseline:review:${prospectus.scholar_profile_id}`,
     );
     await this.cacheService.delPattern('dashboard:coordinator:');
+    await this.cacheService.delPattern('deadlines:');
 
     this.eventsGateway.emitToStaff('baseline:frozen', payload);
     if (prospectus.scholar_profile.user_id) {
@@ -635,6 +636,7 @@ export class CoordinatorBaselineService {
       `baseline:review:${prospectus.scholar_profile_id}`,
     );
     await this.cacheService.delPattern('dashboard:coordinator:');
+    await this.cacheService.delPattern('deadlines:');
 
     return {
       message: 'Academic baseline unlocked for edits.',

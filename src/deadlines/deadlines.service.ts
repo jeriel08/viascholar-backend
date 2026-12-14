@@ -234,6 +234,12 @@ export class DeadlinesService {
           },
           orderBy: { created_at: 'desc' },
         },
+        contracts: {
+          where: { signed_at: { not: null } },
+          select: { signed_at: true, status: true },
+          orderBy: { signed_at: 'asc' },
+          take: 1,
+        },
         ...(deadlineIds.length > 0
           ? {
               deadline_exemptions: {
@@ -935,6 +941,12 @@ export class DeadlinesService {
                 reviewed_at: true,
               },
               orderBy: { created_at: 'desc' },
+            },
+            contracts: {
+              where: { signed_at: { not: null } },
+              select: { signed_at: true, status: true },
+              orderBy: { signed_at: 'asc' },
+              take: 1,
             },
           },
         }),
@@ -1712,6 +1724,12 @@ export class DeadlinesService {
                 reviewed_at: true,
               },
               orderBy: { created_at: 'desc' },
+            },
+            contracts: {
+              where: { signed_at: { not: null } },
+              select: { signed_at: true, status: true },
+              orderBy: { signed_at: 'asc' },
+              take: 1,
             },
           },
         }),

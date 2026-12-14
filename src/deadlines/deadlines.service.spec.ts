@@ -1502,5 +1502,89 @@ describe('DeadlinesService', () => {
       expect(mailService.sendDeadlineFollowUpEmail).not.toHaveBeenCalled();
       expect(prisma.deadlineFollowUp.create).not.toHaveBeenCalled();
     });
+
+    it('marks deadlines expired before contract signing as NOT_APPLICABLE and pending-baseline scholars as ON_HOLD without overdue reminders', async () => {
+      const now = new Date('2026-10-10T02:00:00.000Z');
+      const expiredDeadline = makeDeadlineRow({
+        deadline_id: 201,
+        requirement_type: 'ENROLLMENT',
+        due_date: new Date('2026-10-01T23:59:59.999+08:00'),
+        grace_period_days: 0,
+      });
+      const afterGraceYesterdayDeadline = makeDeadlineRow({
+        deadline_id: 202,
+        requirement_type: 'ENROLLMENT',
+        due_date: new Date('2026-10-09T23:59:59.999+08:00'),
+        grace_period_days: 0,
+      });
+
+      const newlyAdmittedScholar = makeScholarRow({
+        profile_id: 401,
+        user_id: 1401,
+        academic_baseline_status: 'PENDING_COORDINATOR_REVIEW',
+        prospectus: { is_frozen: false, subjects: [] },
+        contracts: [{ signed_at: new Date('2026-10-08T08:00:00.000Z'), status: 'SIGNED' }],
+      });
+      const verifiedExistingScholar = makeScholarRow({
+        profile_id: 402,
+        user_id: 1402,
+        academic_baseline_status: 'BASELINE_FROZEN',
+        prospectus: { is_frozen: true, subjects: [] },
+        contracts: [{ signed_at: new Date('2026-09-01T08:00:00.000Z'), status: 'SIGNED' }],
+      });
+
+      // 1) Pre-admission deadline -> NOT_APPLICABLE
+      prisma.scholarProfile.findUnique.mockResolvedValueOnce(newlyAdmittedScholar);
+      prisma.submissionDeadline.findMany.mockResolvedValueOnce([expiredDeadline]);
+
+      const preAdmissionRes = await service.getMyDeadlines(1401);
+      const expiredItem = preAdmissionRes.deadlines.find(
+        (d: any) => d.deadline_id === 201,
+      );
+      expect(expiredItem?.status).toBe('NOT_APPLICABLE');
+      expect(expiredItem?.status_detail).toContain(
+        'Admitted as scholar after this deadline passed',
+      );
+      expect(expiredItem?.days_overdue).toBe(0);
+
+      // 2) Post-admission deadline while baseline pending -> ON_HOLD (BASELINE_PENDING)
+      prisma.scholarProfile.findUnique.mockResolvedValueOnce(newlyAdmittedScholar);
+      prisma.submissionDeadline.findMany.mockResolvedValueOnce([
+        afterGraceYesterdayDeadline,
+      ]);
+
+      const pendingBaselineRes = await service.getMyDeadlines(1401);
+      const pendingBaselineItem = pendingBaselineRes.deadlines.find(
+        (d: any) => d.deadline_id === 202,
+      );
+      expect(pendingBaselineItem?.status).toBe('ON_HOLD');
+      expect(pendingBaselineItem?.lock?.reason).toBe('BASELINE_PENDING');
+      expect(pendingBaselineItem?.days_overdue).toBe(0);
+
+      // Verify scheduled reminder only notifies verifiedExistingScholar, not newlyAdmittedScholar
+      prisma.submissionDeadline.findMany.mockResolvedValueOnce([
+        afterGraceYesterdayDeadline,
+      ]);
+      prisma.scholarProfile.findMany.mockResolvedValueOnce([
+        newlyAdmittedScholar,
+        verifiedExistingScholar,
+      ]);
+      prisma.deadlineFollowUp.create.mockResolvedValue({
+        follow_up_id: 900,
+        created_at: now,
+      });
+
+      const reminderRun = await service.processScheduledReminders(now, 2);
+      expect(reminderRun.sent_count).toBe(1);
+      expect(notificationsService.notifyUser).toHaveBeenCalledTimes(1);
+      expect(notificationsService.notifyUser).toHaveBeenCalledWith(
+        1402,
+        expect.anything(),
+      );
+      expect(notificationsService.notifyUser).not.toHaveBeenCalledWith(
+        1401,
+        expect.anything(),
+      );
+    });
   });
 });
