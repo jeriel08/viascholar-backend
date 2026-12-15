@@ -24,7 +24,6 @@ describe('DeadlinesController', () => {
       listDeadlines: vi.fn(),
       createDeadline: vi.fn(),
       updateDeadline: vi.fn(),
-      deleteDeadline: vi.fn(),
       processScheduledReminders: vi.fn(),
     };
 
@@ -95,7 +94,6 @@ describe('DeadlinesController', () => {
         'listDeadlines',
         'createDeadline',
         'updateDeadline',
-        'deleteDeadline',
       ]) {
         expect(rolesFor(handlerFor(name))).toEqual([
           Role.ADMIN,

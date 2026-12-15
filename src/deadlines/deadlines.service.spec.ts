@@ -1587,4 +1587,84 @@ describe('DeadlinesService', () => {
       );
     });
   });
+
+  describe('updateDeadline (Finished / Reopen lifecycle)', () => {
+    it('marks an active deadline as finished, logs DEADLINE_FINISHED, and emits FINISHED', async () => {
+      const activeRow = makeDeadlineRow({
+        deadline_id: 301,
+        is_active: true,
+      });
+      const finishedRow = makeDeadlineRow({
+        deadline_id: 301,
+        is_active: false,
+      });
+
+      prisma.submissionDeadline.findUnique.mockResolvedValueOnce(activeRow);
+      prisma.submissionDeadline.update.mockResolvedValueOnce(finishedRow);
+
+      const result = await service.updateDeadline(2, 301, { is_active: false });
+
+      expect(result.is_active).toBe(false);
+      expect(prisma.submissionDeadline.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { deadline_id: 301 },
+          data: expect.objectContaining({ is_active: false }),
+        }),
+      );
+      expect(auditService.log).toHaveBeenCalledWith(
+        2,
+        'DEADLINE_FINISHED',
+        'Marked ENROLLMENT deadline ID 301 (2026-2027 1st Semester) as finished.',
+      );
+      expect(eventsGateway.emitToAll).toHaveBeenCalledWith(
+        'deadline:updated',
+        expect.objectContaining({ action: 'FINISHED' }),
+      );
+    });
+
+    it('reopens a finished deadline when no conflicting active deadline exists', async () => {
+      const finishedRow = makeDeadlineRow({
+        deadline_id: 302,
+        is_active: false,
+      });
+      const reopenedRow = makeDeadlineRow({
+        deadline_id: 302,
+        is_active: true,
+      });
+
+      prisma.submissionDeadline.findUnique.mockResolvedValueOnce(finishedRow);
+      prisma.submissionDeadline.findFirst.mockResolvedValueOnce(null);
+      prisma.submissionDeadline.update.mockResolvedValueOnce(reopenedRow);
+
+      const result = await service.updateDeadline(2, 302, { is_active: true });
+
+      expect(result.is_active).toBe(true);
+      expect(auditService.log).toHaveBeenCalledWith(
+        2,
+        'DEADLINE_REOPENED',
+        'Reopened ENROLLMENT deadline ID 302 (2026-2027 1st Semester).',
+      );
+      expect(eventsGateway.emitToAll).toHaveBeenCalledWith(
+        'deadline:updated',
+        expect.objectContaining({ action: 'REOPENED' }),
+      );
+    });
+
+    it('rejects reopening a finished deadline if another active deadline exists for the same term and scope', async () => {
+      const finishedRow = makeDeadlineRow({
+        deadline_id: 303,
+        is_active: false,
+      });
+
+      prisma.submissionDeadline.findUnique.mockResolvedValueOnce(finishedRow);
+      prisma.submissionDeadline.findFirst.mockResolvedValueOnce({
+        deadline_id: 304,
+      });
+
+      await expect(
+        service.updateDeadline(2, 303, { is_active: true }),
+      ).rejects.toThrow(ConflictException);
+      expect(prisma.submissionDeadline.update).not.toHaveBeenCalled();
+    });
+  });
 });

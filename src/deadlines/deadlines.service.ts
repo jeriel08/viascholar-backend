@@ -1011,6 +1011,33 @@ export class DeadlinesService {
       throw new NotFoundException(`Deadline ID ${deadlineId} not found.`);
     }
 
+    const isMarkingFinished = existing.is_active && dto.is_active === false;
+    const isReopening = !existing.is_active && dto.is_active === true;
+    const nextIsActive =
+      dto.is_active !== undefined ? dto.is_active : existing.is_active;
+    const targetSchoolId =
+      dto.school_id !== undefined ? dto.school_id : existing.school_id;
+
+    if (nextIsActive && (isReopening || dto.school_id !== undefined)) {
+      const conflicting = await this.prisma.submissionDeadline.findFirst({
+        where: {
+          requirement_type: existing.requirement_type,
+          academic_year: existing.academic_year,
+          semester: existing.semester,
+          school_id: targetSchoolId,
+          is_active: true,
+          deadline_id: { not: deadlineId },
+        },
+        select: { deadline_id: true },
+      });
+
+      if (conflicting) {
+        throw new ConflictException(
+          `An active ${getRequirementLabel(existing.requirement_type)} deadline already exists for A.Y. ${existing.academic_year} ${existing.semester}${targetSchoolId ? ' for this school' : ' (All Schools)'}. Finish or update that deadline before reopening this one.`,
+        );
+      }
+    }
+
     let dueDateUpdate: Date | undefined;
     if (dto.due_date !== undefined) {
       dueDateUpdate = normalizeDueDateInput(dto.due_date);
@@ -1051,49 +1078,30 @@ export class DeadlinesService {
     });
 
     const formatted = this.formatDeadline(updated);
-    await this.auditService.log(
-      userId,
-      'DEADLINE_UPDATED',
-      `Updated ${updated.requirement_type} deadline ID ${deadlineId} (Due: ${updated.due_date.toISOString().slice(0, 10)}, Active: ${updated.is_active})`,
-    );
+    const auditAction = isMarkingFinished
+      ? 'DEADLINE_FINISHED'
+      : isReopening
+        ? 'DEADLINE_REOPENED'
+        : 'DEADLINE_UPDATED';
+    const auditDetails = isMarkingFinished
+      ? `Marked ${updated.requirement_type} deadline ID ${deadlineId} (${updated.academic_year} ${updated.semester}) as finished.`
+      : isReopening
+        ? `Reopened ${updated.requirement_type} deadline ID ${deadlineId} (${updated.academic_year} ${updated.semester}).`
+        : `Updated ${updated.requirement_type} deadline ID ${deadlineId} (Due: ${updated.due_date.toISOString().slice(0, 10)}, Status: ${updated.is_active ? 'Active' : 'Finished'})`;
+
+    await this.auditService.log(userId, auditAction, auditDetails);
 
     await this.invalidateDeadlineCaches();
     this.eventsGateway.emitToAll('deadline:updated', {
-      action: 'UPDATED',
+      action: isMarkingFinished
+        ? 'FINISHED'
+        : isReopening
+          ? 'REOPENED'
+          : 'UPDATED',
       deadline: formatted,
     });
 
     return formatted;
-  }
-
-  async deleteDeadline(userId: number, deadlineId: number) {
-    const existing = await this.prisma.submissionDeadline.findUnique({
-      where: { deadline_id: deadlineId },
-    });
-    if (!existing) {
-      throw new NotFoundException(`Deadline ID ${deadlineId} not found.`);
-    }
-
-    await this.prisma.submissionDeadline.delete({
-      where: { deadline_id: deadlineId },
-    });
-
-    await this.auditService.log(
-      userId,
-      'DEADLINE_DELETED',
-      `Deleted ${existing.requirement_type} deadline ID ${deadlineId} (${existing.academic_year} ${existing.semester})`,
-    );
-
-    await this.invalidateDeadlineCaches();
-    this.eventsGateway.emitToAll('deadline:updated', {
-      action: 'DELETED',
-      deadlineId,
-    });
-
-    return {
-      message: 'Submission deadline removed.',
-      deadline_id: deadlineId,
-    };
   }
 
   async getCompliance(query: {

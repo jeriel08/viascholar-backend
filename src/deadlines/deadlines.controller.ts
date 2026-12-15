@@ -185,14 +185,4 @@ export class DeadlinesController {
   ) {
     return this.deadlinesService.updateDeadline(req.user.user_id, id, dto);
   }
-
-  @Delete(':id')
-  @Roles(Role.ADMIN, Role.GRANTOR, Role.COORDINATOR)
-  @ApiOperation({ summary: 'Delete a submission deadline' })
-  deleteDeadline(
-    @Request() req: AuthenticatedRequest,
-    @Param('id', ParseIntPipe) id: number,
-  ) {
-    return this.deadlinesService.deleteDeadline(req.user.user_id, id);
-  }
 }
