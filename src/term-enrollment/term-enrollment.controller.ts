@@ -60,6 +60,7 @@ const ALLOWED_ENROLLMENT_EXTENSIONS = new Set([
 
 const ACCEPTED_ENROLLMENT_FORMATS_TEXT = 'PDF, PNG, JPG, JPEG, and WEBP';
 const MAX_ENROLLMENT_FILE_BYTES = 15 * 1024 * 1024;
+const MAX_ENROLLMENT_FILES = 10;
 
 function extractFileExtension(filename: string | undefined): string {
   if (!filename) return '';
@@ -82,6 +83,11 @@ export class TermEnrollmentController {
   private validateUploadedFiles(files: Express.Multer.File[]) {
     if (!files || files.length === 0) {
       throw new BadRequestException('At least one document file is required.');
+    }
+    if (files.length > MAX_ENROLLMENT_FILES) {
+      throw new BadRequestException(
+        `You can upload at most ${MAX_ENROLLMENT_FILES} pages per document.`,
+      );
     }
     for (const file of files) {
       const ext = extractFileExtension(file.originalname);
@@ -154,7 +160,7 @@ export class TermEnrollmentController {
     @UploadedFiles() files: Express.Multer.File[],
   ) {
     this.validateUploadedFiles(files);
-    return this.scholarService.uploadAndParseCor(req.user.user_id, files[0]);
+    return this.scholarService.uploadAndParseCor(req.user.user_id, files);
   }
 
   @Post('upload-soa')
@@ -179,7 +185,7 @@ export class TermEnrollmentController {
     @UploadedFiles() files: Express.Multer.File[],
   ) {
     this.validateUploadedFiles(files);
-    return this.scholarService.uploadAndParseSoa(req.user.user_id, files[0]);
+    return this.scholarService.uploadAndParseSoa(req.user.user_id, files);
   }
 
   @Post('upload-consolidated')
@@ -206,7 +212,7 @@ export class TermEnrollmentController {
     this.validateUploadedFiles(files);
     return this.scholarService.uploadAndParseConsolidated(
       req.user.user_id,
-      files[0],
+      files,
     );
   }
 

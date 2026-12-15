@@ -7,6 +7,7 @@ import { PrismaService } from '../../prisma/prisma.service.js';
 import { AuditService } from '../../audit/audit.service.js';
 import { EventsGateway } from '../../events/events.gateway.js';
 import { CloudinaryService } from '../../cloudinary/cloudinary.service.js';
+import { PdfMergerService } from '../../documents/services/pdf-merger.service.js';
 import { EnrollmentOcrService } from './enrollment-ocr.service.js';
 import { EnrollmentAuditEngineService } from './enrollment-audit-engine.service.js';
 import type { SubmitEnrollmentDto } from '../dto/submit-enrollment.dto.js';
@@ -146,6 +147,7 @@ describe('ScholarEnrollmentService', () => {
     parseConsolidated: ReturnType<typeof vi.fn>;
   };
   let auditEngine: { runAudit: ReturnType<typeof vi.fn> };
+  let pdfMerger: { processAndMergeFiles: ReturnType<typeof vi.fn> };
 
   beforeEach(async () => {
     prisma = {
@@ -176,6 +178,15 @@ describe('ScholarEnrollmentService', () => {
       parseConsolidated: vi.fn(),
     };
     auditEngine = { runAudit: vi.fn() };
+    pdfMerger = {
+      processAndMergeFiles: vi.fn().mockResolvedValue({
+        buffer: Buffer.from('merged-pdf'),
+        fileName: 'merged.pdf',
+        fileSize: '2.0 KB',
+        mimeType: 'application/pdf',
+        isPdf: true,
+      }),
+    };
 
     prisma.scholarProfile.findUnique.mockResolvedValue(scholar);
     prisma.gradeReport.findFirst.mockResolvedValue(null);
@@ -203,6 +214,7 @@ describe('ScholarEnrollmentService', () => {
         { provide: CloudinaryService, useValue: cloudinary },
         { provide: EnrollmentOcrService, useValue: ocr },
         { provide: EnrollmentAuditEngineService, useValue: auditEngine },
+        { provide: PdfMergerService, useValue: pdfMerger },
       ],
     }).compile();
 
@@ -1113,6 +1125,32 @@ describe('ScholarEnrollmentService', () => {
       expect(prisma.scholarDocument.delete).toHaveBeenCalledWith({
         where: { document_id: 60 },
       });
+    });
+
+    it('merges multi-page files via PdfMergerService before OCR and Cloudinary upload', async () => {
+      const page1 = makeFile(512, 'page1.jpg', 'image/jpeg');
+      const page2 = makeFile(768, 'page2.jpg', 'image/jpeg');
+      ocr.parseConsolidated.mockResolvedValue(extractedConsolidated);
+
+      await service.uploadAndParseConsolidated(3, [page1, page2]);
+
+      expect(pdfMerger.processAndMergeFiles).toHaveBeenCalledWith(
+        [page1, page2],
+        'consolidated_matriculation',
+      );
+      expect(ocr.parseConsolidated).toHaveBeenCalledWith(
+        objectMatching({
+          fileName: 'merged.pdf',
+          mimeType: 'application/pdf',
+        }),
+      );
+      expect(cloudinary.uploadDocument).toHaveBeenCalledWith(
+        objectMatching({
+          originalname: 'merged.pdf',
+          mimetype: 'application/pdf',
+        }),
+        'viascholar/enrollment/consolidated',
+      );
     });
   });
 

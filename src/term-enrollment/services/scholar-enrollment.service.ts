@@ -9,6 +9,7 @@ import { PrismaService } from '../../prisma/prisma.service.js';
 import { AuditService } from '../../audit/audit.service.js';
 import { EventsGateway } from '../../events/events.gateway.js';
 import { CloudinaryService } from '../../cloudinary/cloudinary.service.js';
+import { PdfMergerService } from '../../documents/services/pdf-merger.service.js';
 import { EnrollmentOcrService } from './enrollment-ocr.service.js';
 import { EnrollmentAuditEngineService } from './enrollment-audit-engine.service.js';
 import { SubmitEnrollmentDto } from '../dto/submit-enrollment.dto.js';
@@ -39,7 +40,40 @@ export class ScholarEnrollmentService {
     private readonly auditEngineService: EnrollmentAuditEngineService,
     @Optional() private readonly cacheService?: AppCacheService,
     @Optional() private readonly settingsService?: SettingsService,
+    @Optional() private readonly pdfMergerService?: PdfMergerService,
   ) {}
+
+  private async prepareEnrollmentFile(
+    filesInput: Express.Multer.File | Express.Multer.File[],
+    docType: string,
+    emptyMessage: string,
+  ): Promise<Express.Multer.File> {
+    const files = (
+      Array.isArray(filesInput) ? filesInput : [filesInput]
+    ).filter(Boolean);
+    if (files.length === 0) {
+      throw new BadRequestException(emptyMessage);
+    }
+    if (files.length === 1) {
+      return files[0];
+    }
+    if (!this.pdfMergerService) {
+      throw new BadRequestException(
+        'Multi-page PDF merging service is unavailable.',
+      );
+    }
+    const merged = await this.pdfMergerService.processAndMergeFiles(
+      files,
+      docType,
+    );
+    return {
+      ...files[0],
+      originalname: merged.fileName,
+      mimetype: merged.mimeType,
+      buffer: merged.buffer,
+      size: merged.buffer.length,
+    };
+  }
 
   private async getResolvedAcademicTerm(): Promise<ResolvedAcademicTermStatus> {
     if (
@@ -746,13 +780,20 @@ export class ScholarEnrollmentService {
   }
 
   // 2. Upload and parse COR document
-  async uploadAndParseCor(userId: number, file: Express.Multer.File) {
+  async uploadAndParseCor(
+    userId: number,
+    fileOrFiles: Express.Multer.File | Express.Multer.File[],
+  ) {
     const scholar = await this.getScholarProfile(userId);
     const lock = await this.getAcademicStandingLock(scholar.profile_id);
     if (lock.is_locked) {
       throw new BadRequestException(lock.message);
     }
-    if (!file) throw new BadRequestException('No COR file uploaded.');
+    const file = await this.prepareEnrollmentFile(
+      fileOrFiles,
+      'cor',
+      'No COR file uploaded.',
+    );
 
     // Validate & parse via OCR first so invalid/wrong documents fail cleanly without uploading
     const extractedData = await this.enrollmentOcrService.parseCor({
@@ -975,13 +1016,20 @@ export class ScholarEnrollmentService {
   }
 
   // 3. Upload and parse SOA document
-  async uploadAndParseSoa(userId: number, file: Express.Multer.File) {
+  async uploadAndParseSoa(
+    userId: number,
+    fileOrFiles: Express.Multer.File | Express.Multer.File[],
+  ) {
     const scholar = await this.getScholarProfile(userId);
     const lock = await this.getAcademicStandingLock(scholar.profile_id);
     if (lock.is_locked) {
       throw new BadRequestException(lock.message);
     }
-    if (!file) throw new BadRequestException('No SOA file uploaded.');
+    const file = await this.prepareEnrollmentFile(
+      fileOrFiles,
+      'soa',
+      'No SOA file uploaded.',
+    );
 
     // Validate & parse via OCR first so invalid/wrong documents fail cleanly without uploading
     const extractedData = await this.enrollmentOcrService.parseSoa({
@@ -1233,13 +1281,20 @@ export class ScholarEnrollmentService {
   }
 
   // 4. Upload and parse Consolidated COR+SOA document
-  async uploadAndParseConsolidated(userId: number, file: Express.Multer.File) {
+  async uploadAndParseConsolidated(
+    userId: number,
+    fileOrFiles: Express.Multer.File | Express.Multer.File[],
+  ) {
     const scholar = await this.getScholarProfile(userId);
     const lock = await this.getAcademicStandingLock(scholar.profile_id);
     if (lock.is_locked) {
       throw new BadRequestException(lock.message);
     }
-    if (!file) throw new BadRequestException('No consolidated file uploaded.');
+    const file = await this.prepareEnrollmentFile(
+      fileOrFiles,
+      'consolidated_matriculation',
+      'No consolidated file uploaded.',
+    );
 
     // Validate & parse via OCR first so invalid/wrong documents fail cleanly without uploading
     const extractedData = await this.enrollmentOcrService.parseConsolidated({

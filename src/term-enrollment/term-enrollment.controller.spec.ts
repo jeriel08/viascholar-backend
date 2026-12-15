@@ -107,30 +107,43 @@ describe('TermEnrollmentController', () => {
       );
     });
 
-    it('delegates COR uploads with the authenticated user and the first file', () => {
+    it('delegates COR uploads with the authenticated user and all uploaded page files', () => {
       const files = [makeFile(100, 'cor.pdf'), makeFile(100, 'extra.png')];
 
       void controller.uploadCor(makeRequest(3), files);
 
-      expect(scholarMock.uploadAndParseCor).toHaveBeenCalledWith(3, files[0]);
+      expect(scholarMock.uploadAndParseCor).toHaveBeenCalledWith(3, files);
     });
 
-    it('delegates SOA uploads with the authenticated user and the first file', () => {
-      const files = [makeFile(100, 'soa.pdf')];
+    it('delegates SOA uploads with the authenticated user and all uploaded page files', () => {
+      const files = [makeFile(100, 'soa.pdf'), makeFile(100, 'soa_p2.png')];
 
       void controller.uploadSoa(makeRequest(3), files);
 
-      expect(scholarMock.uploadAndParseSoa).toHaveBeenCalledWith(3, files[0]);
+      expect(scholarMock.uploadAndParseSoa).toHaveBeenCalledWith(3, files);
     });
 
-    it('delegates consolidated uploads with the authenticated user and the first file', () => {
-      const files = [makeFile(100, 'matriculation.pdf')];
+    it('delegates consolidated uploads with the authenticated user and all uploaded page files', () => {
+      const files = [
+        makeFile(100, 'matriculation_p1.png', 'image/png'),
+        makeFile(100, 'matriculation_p2.png', 'image/png'),
+      ];
 
       void controller.uploadConsolidated(makeRequest(3), files);
 
       expect(scholarMock.uploadAndParseConsolidated).toHaveBeenCalledWith(
         3,
-        files[0],
+        files,
+      );
+    });
+
+    it('rejects more than 10 uploaded pages per enrollment document', async () => {
+      const files = Array.from({ length: 11 }, (_, idx) =>
+        makeFile(100, `page_${idx + 1}.png`, 'image/png'),
+      );
+
+      await expect(controller.uploadCor(makeRequest(3), files)).rejects.toThrow(
+        BadRequestException,
       );
     });
 
@@ -295,10 +308,10 @@ describe('TermEnrollmentController', () => {
 
       void controller.uploadCor(makeRequest(3), files);
 
-      expect(scholarMock.uploadAndParseCor).toHaveBeenCalledWith(3, files[0]);
+      expect(scholarMock.uploadAndParseCor).toHaveBeenCalledWith(3, files);
     });
 
-    it('accepts multiple valid files and forwards only the first one', () => {
+    it('accepts multiple valid files and forwards all of them', () => {
       const files = [
         makeFile(1024, 'first.pdf', 'application/pdf'),
         makeFile(2048, 'second.png', 'image/png'),
@@ -306,7 +319,7 @@ describe('TermEnrollmentController', () => {
 
       void controller.uploadCor(makeRequest(3), files);
 
-      expect(scholarMock.uploadAndParseCor).toHaveBeenCalledWith(3, files[0]);
+      expect(scholarMock.uploadAndParseCor).toHaveBeenCalledWith(3, files);
     });
 
     it('rejects an unsupported MIME type / extension with a descriptive message', async () => {
@@ -367,7 +380,7 @@ describe('TermEnrollmentController', () => {
 
       void controller.uploadSoa(makeRequest(3), files);
 
-      expect(scholarMock.uploadAndParseSoa).toHaveBeenCalledWith(3, files[0]);
+      expect(scholarMock.uploadAndParseSoa).toHaveBeenCalledWith(3, files);
     });
 
     it('rejects a file one byte over the 15 MB boundary', async () => {
