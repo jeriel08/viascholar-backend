@@ -221,37 +221,27 @@ export class NotificationsService {
 
     if (targetUsers.length === 0) return [];
 
-    const createdList = await Promise.all(
-      targetUsers.map((u) =>
-        this.prisma.notification.create({
-          data: {
-            user_id: u.user_id,
-            title: dto.title,
-            message: dto.message,
-            category: dto.category || 'system',
-            link: dto.link,
-            is_read: false,
-          },
-        }),
-      ),
-    );
+    const createdList = await this.prisma.notification.createManyAndReturn({
+      data: targetUsers.map((u) => ({
+        user_id: u.user_id,
+        title: dto.title,
+        message: dto.message,
+        category: dto.category || 'system',
+        link: dto.link,
+        is_read: false,
+      })),
+    });
 
-    const formattedList = createdList.map((item) =>
-      this.formatNotification(item),
-    );
-
-    for (const notif of formattedList) {
+    const formattedList: FormattedNotification[] = [];
+    for (const created of createdList) {
+      const notif = this.formatNotification(created);
+      formattedList.push(notif);
       try {
-        const targetUserId = createdList.find(
-          (c) => String(c.notification_id) === notif.id,
-        )?.user_id;
-        if (targetUserId) {
-          this.eventsGateway.emitToUser(
-            targetUserId,
-            'notification:new',
-            notif,
-          );
-        }
+        this.eventsGateway.emitToUser(
+          created.user_id,
+          'notification:new',
+          notif,
+        );
       } catch (err) {
         this.logger.warn(
           `Failed to emit socket notification to staff member:`,

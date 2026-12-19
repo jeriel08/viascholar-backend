@@ -493,26 +493,33 @@ export class ScholarBaselineService {
       },
     });
 
-    for (const sub of dto.subjects) {
-      if (sub.subject_id) {
-        await this.prisma.prospectusSubject.update({
-          where: { subject_id: sub.subject_id },
-          data: {
-            subject_code: sub.subject_code.trim().toUpperCase(),
-            descriptive_title: sub.descriptive_title.trim(),
-            units: sub.units,
-            year_level: sub.year_level,
-            semester: sub.semester,
-            prerequisites: sub.prerequisites || [],
-            status: sub.status || undefined,
-            grade: sub.grade !== undefined ? sub.grade : undefined,
-            credited_term: sub.credited_term || undefined,
-            remarks: sub.remarks || undefined,
-          },
-        });
-      } else {
-        await this.prisma.prospectusSubject.create({
-          data: {
+    const subjectsToUpdate = dto.subjects.filter((sub) =>
+      Boolean(sub.subject_id),
+    );
+    const subjectsToCreate = dto.subjects.filter((sub) => !sub.subject_id);
+
+    const writeOps: Promise<unknown>[] = subjectsToUpdate.map((sub) =>
+      this.prisma.prospectusSubject.update({
+        where: { subject_id: sub.subject_id },
+        data: {
+          subject_code: sub.subject_code.trim().toUpperCase(),
+          descriptive_title: sub.descriptive_title.trim(),
+          units: sub.units,
+          year_level: sub.year_level,
+          semester: sub.semester,
+          prerequisites: sub.prerequisites || [],
+          status: sub.status || undefined,
+          grade: sub.grade !== undefined ? sub.grade : undefined,
+          credited_term: sub.credited_term || undefined,
+          remarks: sub.remarks || undefined,
+        },
+      }),
+    );
+
+    if (subjectsToCreate.length > 0) {
+      writeOps.push(
+        this.prisma.prospectusSubject.createMany({
+          data: subjectsToCreate.map((sub) => ({
             prospectus_id: prospectus.prospectus_id,
             subject_code: sub.subject_code.trim().toUpperCase(),
             descriptive_title: sub.descriptive_title.trim(),
@@ -524,10 +531,12 @@ export class ScholarBaselineService {
             grade: sub.grade !== undefined ? sub.grade : undefined,
             credited_term: sub.credited_term || undefined,
             remarks: sub.remarks || undefined,
-          },
-        });
-      }
+          })),
+        }),
+      );
     }
+
+    await Promise.all(writeOps);
 
     const updated = await this.prisma.scholarProspectus.findUnique({
       where: { prospectus_id: prospectus.prospectus_id },
@@ -1035,17 +1044,10 @@ export class ScholarBaselineService {
               prospectus: {
                 include: {
                   subjects: {
-                    orderBy: [
-                      { year_level: 'asc' },
-                      { semester: 'asc' },
-                      { subject_code: 'asc' },
-                    ],
-                  },
-                  frozen_by_employee: {
                     select: {
-                      first_name: true,
-                      last_name: true,
-                      title: true,
+                      units: true,
+                      status: true,
+                      grade: true,
                     },
                   },
                 },
@@ -1053,20 +1055,30 @@ export class ScholarBaselineService {
               grade_reports: {
                 orderBy: { submitted_at: 'desc' },
                 take: 5,
-                include: {
-                  grade_items: true,
-                },
               },
               enrollments: {
                 orderBy: { created_at: 'desc' },
-                take: 3,
+                take: 1,
+                select: {
+                  enrollment_id: true,
+                  academic_year: true,
+                  semester: true,
+                  year_level: true,
+                  total_units: true,
+                  total_assessment: true,
+                  status: true,
+                  enrolled_subjects: true,
+                  audit_flags: true,
+                  coordinator_notes: true,
+                  is_consolidated: true,
+                  cor_document_id: true,
+                  soa_document_id: true,
+                  created_at: true,
+                  updated_at: true,
+                },
               },
               disbursements: {
                 orderBy: { disbursement_id: 'desc' },
-                take: 5,
-              },
-              documents: {
-                orderBy: { uploaded_at: 'desc' },
                 take: 5,
               },
               meetings: {

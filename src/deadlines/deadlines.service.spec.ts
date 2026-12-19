@@ -265,11 +265,13 @@ describe('DeadlinesService', () => {
         notify_scholars: true,
       });
 
-      expect(notificationsService.notifyUser).toHaveBeenCalledTimes(1);
-      expect(notificationsService.notifyUser).toHaveBeenCalledWith(
-        104,
-        expect.objectContaining({ category: 'deadline' }),
-      );
+      await vi.waitFor(() => {
+        expect(notificationsService.notifyUser).toHaveBeenCalledTimes(1);
+        expect(notificationsService.notifyUser).toHaveBeenCalledWith(
+          104,
+          expect.objectContaining({ category: 'deadline' }),
+        );
+      });
     });
   });
 

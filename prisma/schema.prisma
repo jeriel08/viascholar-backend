@@ -111,6 +111,7 @@ model User {
   sent_deadline_follow_ups    DeadlineFollowUp[]      @relation("UserSentDeadlineFollowUps")
   created_deadline_exemptions DeadlineExemption[]     @relation("UserCreatedDeadlineExemptions")
 
+  @@index([role, is_active])
   @@map("users")
 }
 
@@ -194,6 +195,8 @@ model ScholarProfile {
   deadline_exemptions      DeadlineExemption[]
 
   @@index([archived_at])
+  @@index([school_id])
+  @@index([academic_baseline_status])
   @@map("scholar_profiles")
 }
 
@@ -225,6 +228,8 @@ model Application {
   meetings             Meeting[]
 
   @@index([archived_at])
+  @@index([scholar_profile_id])
+  @@index([archived_at, status, stage])
   @@map("applications")
 }
 
@@ -260,6 +265,11 @@ model GradeReport {
   term_enrollment      TermEnrollment?  @relation(fields: [term_enrollment_id], references: [enrollment_id], onDelete: SetNull)
   grade_items          GradeItem[]
 
+  @@index([scholar_profile_id, submitted_at])
+  @@index([term_enrollment_id])
+  @@index([appeal_status])
+  @@index([status])
+  @@index([academic_year, semester])
   @@map("grade_reports")
 }
 
@@ -289,6 +299,8 @@ model Contract {
   signed_by_user  User?          @relation("UserSignedContracts", fields: [signed_by_user_id], references: [user_id])
   issued_by_user  User?          @relation("UserIssuedContracts", fields: [issued_by_user_id], references: [user_id], onDelete: SetNull)
 
+  @@index([scholar_profile_id, status])
+  @@index([status])
   @@map("contracts")
 }
 
@@ -323,6 +335,9 @@ model Disbursement {
   or_document          ScholarDocument? @relation("DisbursementOfficialReceipt", fields: [or_document_id], references: [document_id], onDelete: SetNull)
   term_enrollment      TermEnrollment?
 
+  @@index([scholar_profile_id, created_at])
+  @@index([status, created_at])
+  @@index([academic_year, semester])
   @@map("disbursements")
 }
 
@@ -357,6 +372,8 @@ model ScholarDocument {
   appeal_grade_reports            GradeReport[]           @relation("AppealSupportingDocument")
   academic_change_requests        AcademicChangeRequest[] @relation("AcademicChangeSupportingDocument")
 
+  @@index([scholar_profile_id, document_type])
+  @@index([status, uploaded_at])
   @@map("scholar_documents")
 }
 
@@ -371,6 +388,7 @@ model GradeItem {
 
   grade_report GradeReport @relation(fields: [report_id], references: [report_id], onDelete: Cascade)
 
+  @@index([report_id])
   @@map("grade_items")
 }
 
@@ -416,6 +434,8 @@ model Message {
   sender_user  User         @relation("UserSentMessages", fields: [sender_user_id], references: [user_id])
 
   @@index([conversation_id])
+  @@index([conversation_id, is_read, sender_user_id])
+  @@index([conversation_id, sent_at])
   @@map("messages")
 }
 
@@ -490,6 +510,8 @@ model AuditLog {
 
   user User? @relation(fields: [user_id], references: [user_id], onDelete: SetNull)
 
+  @@index([user_id, action, created_at])
+  @@index([created_at])
   @@map("audit_logs")
 }
 
@@ -657,6 +679,7 @@ model ProspectusSubject {
   historical_document    ScholarDocument?  @relation(fields: [historical_document_id], references: [document_id], onDelete: SetNull)
 
   @@index([prospectus_id])
+  @@index([prospectus_id, status])
   @@index([subject_code])
   @@map("prospectus_subjects")
 }

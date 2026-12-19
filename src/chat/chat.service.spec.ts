@@ -27,6 +27,7 @@ const createPrismaMock = () => ({
   },
   message: {
     count: vi.fn(),
+    groupBy: vi.fn(),
   },
 });
 
@@ -303,7 +304,9 @@ describe('ChatService', () => {
       prisma.conversation.findMany.mockResolvedValue([
         makeConversation({ conversation_id: 55 }),
       ]);
-      prisma.message.count.mockResolvedValue(3);
+      prisma.message.groupBy.mockResolvedValue([
+        { conversation_id: 55, _count: { _all: 3 } },
+      ]);
 
       const [conversation] = await service.getUserConversations(7);
 
@@ -315,12 +318,14 @@ describe('ChatService', () => {
           orderBy: { updated_at: 'desc' },
         }),
       );
-      expect(prisma.message.count).toHaveBeenCalledWith({
+      expect(prisma.message.groupBy).toHaveBeenCalledWith({
+        by: ['conversation_id'],
         where: {
-          conversation_id: 55,
+          conversation_id: { in: [55] },
           sender_user_id: { not: 7 },
           is_read: false,
         },
+        _count: { _all: true },
       });
       expect(conversation).toEqual({
         conversation_id: 55,
@@ -345,7 +350,9 @@ describe('ChatService', () => {
       prisma.conversation.findMany.mockResolvedValue([
         makeConversation({ conversation_id: 55 }),
       ]);
-      prisma.message.count.mockResolvedValue(1);
+      prisma.message.groupBy.mockResolvedValue([
+        { conversation_id: 55, _count: { _all: 1 } },
+      ]);
 
       const [conversation] = await service.getUserConversations(2);
 
@@ -358,12 +365,14 @@ describe('ChatService', () => {
           }),
         }),
       );
-      expect(prisma.message.count).toHaveBeenCalledWith({
+      expect(prisma.message.groupBy).toHaveBeenCalledWith({
+        by: ['conversation_id'],
         where: {
-          conversation_id: 55,
+          conversation_id: { in: [55] },
           sender_user_id: { not: 2 },
           is_read: false,
         },
+        _count: { _all: true },
       });
     });
 
@@ -378,18 +387,20 @@ describe('ChatService', () => {
           },
         }),
       ]);
-      prisma.message.count.mockResolvedValue(0);
+      prisma.message.groupBy.mockResolvedValue([]);
 
       const [conversation] = await service.getUserConversations(7);
 
       expect(conversation.partner.first_name).toBe('');
       expect(conversation.partner.avatar_url).toBeNull();
+      expect(conversation.unread_count).toBe(0);
     });
 
     it('returns an empty list when the user has no conversations', async () => {
       prisma.conversation.findMany.mockResolvedValue([]);
 
       await expect(service.getUserConversations(7)).resolves.toEqual([]);
+      expect(prisma.message.groupBy).not.toHaveBeenCalled();
     });
   });
 

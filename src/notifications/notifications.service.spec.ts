@@ -18,6 +18,7 @@ const createPrismaMock = () => ({
     updateMany: vi.fn(),
     deleteMany: vi.fn(),
     create: vi.fn(),
+    createManyAndReturn: vi.fn(),
   },
   user: {
     findMany: vi.fn(),
@@ -57,6 +58,10 @@ describe('NotificationsService', () => {
     mockPrisma.notification.updateMany.mockResolvedValue({ count: 1 });
     mockPrisma.notification.deleteMany.mockResolvedValue({ count: 1 });
     mockPrisma.notification.create.mockResolvedValue(makeNotification());
+    mockPrisma.notification.createManyAndReturn.mockResolvedValue([
+      makeNotification({ notification_id: 100, user_id: 42 }),
+      makeNotification({ notification_id: 101, user_id: 99 }),
+    ]);
     mockPrisma.user.findMany.mockResolvedValue([
       { user_id: 42 },
       { user_id: 99 },
@@ -267,13 +272,14 @@ describe('NotificationsService', () => {
 
   describe('createForRoles', () => {
     it('creates one notification per active user in the given roles', async () => {
-      let id = 100;
-      mockPrisma.notification.create.mockImplementation(
-        ({ data }: { data: Record<string, unknown> }) =>
-          Promise.resolve({
-            ...makeNotification({ notification_id: id++ }),
-            ...data,
-          }),
+      mockPrisma.notification.createManyAndReturn.mockImplementation(
+        ({ data }: { data: Array<Record<string, unknown>> }) =>
+          Promise.resolve(
+            data.map((row, idx) => ({
+              ...makeNotification({ notification_id: 100 + idx }),
+              ...row,
+            })),
+          ),
       );
 
       const result = await service.createForRoles(
@@ -292,7 +298,9 @@ describe('NotificationsService', () => {
         },
         select: { user_id: true },
       });
-      expect(mockPrisma.notification.create).toHaveBeenCalledTimes(2);
+      expect(mockPrisma.notification.createManyAndReturn).toHaveBeenCalledTimes(
+        1,
+      );
       expect(result).toHaveLength(2);
       expect(mockEventsGateway.emitToUser).toHaveBeenCalledTimes(2);
     });
@@ -306,18 +314,21 @@ describe('NotificationsService', () => {
       });
 
       expect(result).toEqual([]);
-      expect(mockPrisma.notification.create).not.toHaveBeenCalled();
+      expect(
+        mockPrisma.notification.createManyAndReturn,
+      ).not.toHaveBeenCalled();
       expect(mockEventsGateway.emitToUser).not.toHaveBeenCalled();
     });
 
     it('continues emitting to other users when one socket emit throws', async () => {
-      let id = 100;
-      mockPrisma.notification.create.mockImplementation(
-        ({ data }: { data: Record<string, unknown> }) =>
-          Promise.resolve({
-            ...makeNotification({ notification_id: id++ }),
-            ...data,
-          }),
+      mockPrisma.notification.createManyAndReturn.mockImplementation(
+        ({ data }: { data: Array<Record<string, unknown>> }) =>
+          Promise.resolve(
+            data.map((row, idx) => ({
+              ...makeNotification({ notification_id: 100 + idx }),
+              ...row,
+            })),
+          ),
       );
       mockEventsGateway.emitToUser.mockImplementation(() => {
         throw new Error('socket down');
@@ -332,13 +343,14 @@ describe('NotificationsService', () => {
     });
 
     it('defaults the category to system when omitted', async () => {
-      let id = 100;
-      mockPrisma.notification.create.mockImplementation(
-        ({ data }: { data: Record<string, unknown> }) =>
-          Promise.resolve({
-            ...makeNotification({ notification_id: id++ }),
-            ...data,
-          }),
+      mockPrisma.notification.createManyAndReturn.mockImplementation(
+        ({ data }: { data: Array<Record<string, unknown>> }) =>
+          Promise.resolve(
+            data.map((row, idx) => ({
+              ...makeNotification({ notification_id: 100 + idx }),
+              ...row,
+            })),
+          ),
       );
 
       await service.createForRoles([Role.ADMIN], {
@@ -346,8 +358,11 @@ describe('NotificationsService', () => {
         message: 'M',
       });
 
-      expect(mockPrisma.notification.create).toHaveBeenCalledWith({
-        data: objectMatching({ category: 'system' }),
+      expect(mockPrisma.notification.createManyAndReturn).toHaveBeenCalledWith({
+        data: [
+          objectMatching({ category: 'system' }),
+          objectMatching({ category: 'system' }),
+        ],
       });
     });
   });

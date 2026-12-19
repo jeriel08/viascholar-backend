@@ -31,6 +31,7 @@ const createPrismaMock = () => ({
   prospectusSubject: {
     update: vi.fn(),
     create: vi.fn(),
+    createMany: vi.fn(),
     deleteMany: vi.fn(),
   },
   termEnrollment: {
@@ -701,29 +702,29 @@ describe('ScholarBaselineService', () => {
         },
       });
 
-      expect(prisma.prospectusSubject.create).toHaveBeenNthCalledWith(1, {
-        data: {
-          prospectus_id: 60,
-          subject_code: 'GE 1',
-          descriptive_title: 'General Education',
-          units: 3,
-          year_level: 1,
-          semester: '1st Semester',
-          prerequisites: [],
-          status: 'FAILED',
-          grade: 2,
-          credited_term: '1st Year - 1st Semester',
-          remarks: 'Transcript match',
-        },
-      });
-      expect(prisma.prospectusSubject.create).toHaveBeenNthCalledWith(2, {
-        data: objectMatching({
-          subject_code: 'PE 1',
-          status: 'UNTAKEN',
-          grade: undefined,
-          credited_term: undefined,
-          remarks: undefined,
-        }),
+      expect(prisma.prospectusSubject.createMany).toHaveBeenCalledWith({
+        data: [
+          {
+            prospectus_id: 60,
+            subject_code: 'GE 1',
+            descriptive_title: 'General Education',
+            units: 3,
+            year_level: 1,
+            semester: '1st Semester',
+            prerequisites: [],
+            status: 'FAILED',
+            grade: 2,
+            credited_term: '1st Year - 1st Semester',
+            remarks: 'Transcript match',
+          },
+          objectMatching({
+            subject_code: 'PE 1',
+            status: 'UNTAKEN',
+            grade: undefined,
+            credited_term: undefined,
+            remarks: undefined,
+          }),
+        ],
       });
 
       expect(audit.log).toHaveBeenCalledWith(

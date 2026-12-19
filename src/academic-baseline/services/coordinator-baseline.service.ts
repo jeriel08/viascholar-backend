@@ -336,7 +336,12 @@ export class CoordinatorBaselineService {
     const prospectus = await this.prisma.scholarProspectus.findUnique({
       where: { prospectus_id: prospectusId },
       include: {
-        document: true,
+        document: {
+          select: {
+            document_id: true,
+            uploaded_at: true,
+          },
+        },
         scholar_profile: {
           select: {
             profile_id: true,
@@ -369,26 +374,33 @@ export class CoordinatorBaselineService {
       },
     });
 
-    for (const sub of dto.subjects) {
-      if (sub.subject_id) {
-        await this.prisma.prospectusSubject.update({
-          where: { subject_id: sub.subject_id },
-          data: {
-            subject_code: sub.subject_code.trim().toUpperCase(),
-            descriptive_title: sub.descriptive_title.trim(),
-            units: sub.units,
-            year_level: sub.year_level,
-            semester: sub.semester,
-            prerequisites: sub.prerequisites || [],
-            status: sub.status || undefined,
-            grade: sub.grade !== undefined ? sub.grade : undefined,
-            credited_term: sub.credited_term || undefined,
-            remarks: sub.remarks || undefined,
-          },
-        });
-      } else {
-        await this.prisma.prospectusSubject.create({
-          data: {
+    const subjectsToUpdate = dto.subjects.filter((sub) =>
+      Boolean(sub.subject_id),
+    );
+    const subjectsToCreate = dto.subjects.filter((sub) => !sub.subject_id);
+
+    const writeOps: Promise<unknown>[] = subjectsToUpdate.map((sub) =>
+      this.prisma.prospectusSubject.update({
+        where: { subject_id: sub.subject_id },
+        data: {
+          subject_code: sub.subject_code.trim().toUpperCase(),
+          descriptive_title: sub.descriptive_title.trim(),
+          units: sub.units,
+          year_level: sub.year_level,
+          semester: sub.semester,
+          prerequisites: sub.prerequisites || [],
+          status: sub.status || undefined,
+          grade: sub.grade !== undefined ? sub.grade : undefined,
+          credited_term: sub.credited_term || undefined,
+          remarks: sub.remarks || undefined,
+        },
+      }),
+    );
+
+    if (subjectsToCreate.length > 0) {
+      writeOps.push(
+        this.prisma.prospectusSubject.createMany({
+          data: subjectsToCreate.map((sub) => ({
             prospectus_id: prospectusId,
             subject_code: sub.subject_code.trim().toUpperCase(),
             descriptive_title: sub.descriptive_title.trim(),
@@ -400,10 +412,12 @@ export class CoordinatorBaselineService {
             grade: sub.grade !== undefined ? sub.grade : undefined,
             credited_term: sub.credited_term || undefined,
             remarks: sub.remarks || undefined,
-          },
-        });
-      }
+          })),
+        }),
+      );
     }
+
+    await Promise.all(writeOps);
 
     const updated = await this.prisma.scholarProspectus.findUnique({
       where: { prospectus_id: prospectusId },

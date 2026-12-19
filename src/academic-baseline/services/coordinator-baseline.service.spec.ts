@@ -30,6 +30,7 @@ const createPrismaMock = () => ({
   prospectusSubject: {
     update: vi.fn(),
     create: vi.fn(),
+    createMany: vi.fn(),
     deleteMany: vi.fn(),
   },
   scholarDocument: {
@@ -362,20 +363,22 @@ describe('CoordinatorBaselineService', () => {
           remarks: 'Verified',
         },
       });
-      expect(prisma.prospectusSubject.create).toHaveBeenCalledWith({
-        data: {
-          prospectus_id: 60,
-          subject_code: 'GE 2',
-          descriptive_title: 'Art Appreciation',
-          units: 3,
-          year_level: 1,
-          semester: '2nd Semester',
-          prerequisites: [],
-          status: 'UNTAKEN',
-          grade: undefined,
-          credited_term: undefined,
-          remarks: undefined,
-        },
+      expect(prisma.prospectusSubject.createMany).toHaveBeenCalledWith({
+        data: [
+          {
+            prospectus_id: 60,
+            subject_code: 'GE 2',
+            descriptive_title: 'Art Appreciation',
+            units: 3,
+            year_level: 1,
+            semester: '2nd Semester',
+            prerequisites: [],
+            status: 'UNTAKEN',
+            grade: undefined,
+            credited_term: undefined,
+            remarks: undefined,
+          },
+        ],
       });
       expect(audit.log).toHaveBeenCalledWith(
         2,

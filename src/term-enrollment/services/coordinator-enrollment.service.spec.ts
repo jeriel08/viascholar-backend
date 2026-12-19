@@ -52,19 +52,26 @@ describe('CoordinatorEnrollmentService', () => {
       findUnique: ReturnType<typeof vi.fn>;
       findMany: ReturnType<typeof vi.fn>;
       update: ReturnType<typeof vi.fn>;
+      updateMany: ReturnType<typeof vi.fn>;
     };
     disbursement: {
       create: ReturnType<typeof vi.fn>;
       update: ReturnType<typeof vi.fn>;
     };
-    prospectusSubject: { update: ReturnType<typeof vi.fn> };
+    prospectusSubject: {
+      update: ReturnType<typeof vi.fn>;
+      updateMany: ReturnType<typeof vi.fn>;
+    };
     scholarDocument: { update: ReturnType<typeof vi.fn> };
     $transaction: ReturnType<typeof vi.fn>;
   };
   let tx: {
     disbursement: { create: ReturnType<typeof vi.fn> };
     termEnrollment: { update: ReturnType<typeof vi.fn> };
-    prospectusSubject: { update: ReturnType<typeof vi.fn> };
+    prospectusSubject: {
+      update: ReturnType<typeof vi.fn>;
+      updateMany: ReturnType<typeof vi.fn>;
+    };
     scholarDocument: { update: ReturnType<typeof vi.fn> };
   };
   let audit: { log: ReturnType<typeof vi.fn> };
@@ -82,7 +89,7 @@ describe('CoordinatorEnrollmentService', () => {
     tx = {
       disbursement: { create: vi.fn() },
       termEnrollment: { update: vi.fn() },
-      prospectusSubject: { update: vi.fn() },
+      prospectusSubject: { update: vi.fn(), updateMany: vi.fn() },
       scholarDocument: { update: vi.fn() },
     };
     const transaction = vi.fn();
@@ -92,9 +99,10 @@ describe('CoordinatorEnrollmentService', () => {
         findUnique: vi.fn(),
         findMany: vi.fn(),
         update: vi.fn(),
+        updateMany: vi.fn(),
       },
       disbursement: { create: vi.fn(), update: vi.fn() },
-      prospectusSubject: { update: vi.fn() },
+      prospectusSubject: { update: vi.fn(), updateMany: vi.fn() },
       scholarDocument: { update: vi.fn() },
       $transaction: transaction,
     };
@@ -336,9 +344,9 @@ describe('CoordinatorEnrollmentService', () => {
           enrolled_subjects: enrollment.enrolled_subjects,
         },
       });
-      expect(tx.prospectusSubject.update).toHaveBeenCalledTimes(1);
-      expect(tx.prospectusSubject.update).toHaveBeenCalledWith({
-        where: { subject_id: 1 },
+      expect(tx.prospectusSubject.updateMany).toHaveBeenCalledTimes(1);
+      expect(tx.prospectusSubject.updateMany).toHaveBeenCalledWith({
+        where: { subject_id: { in: [1] } },
         data: {
           status: 'ENROLLED',
           remarks: 'Enrolled in 2026-2027 1st Semester',
@@ -430,7 +438,7 @@ describe('CoordinatorEnrollmentService', () => {
           data: objectMatching({ enrolled_subjects: adjusted }),
         }),
       );
-      expect(tx.prospectusSubject.update).toHaveBeenCalledTimes(1);
+      expect(tx.prospectusSubject.updateMany).toHaveBeenCalledTimes(1);
       expect(events.emitToStaff).toHaveBeenNthCalledWith(
         1,
         'disbursement:created',
@@ -453,7 +461,7 @@ describe('CoordinatorEnrollmentService', () => {
         action: EnrollmentReviewAction.APPROVE,
       });
 
-      expect(tx.prospectusSubject.update).not.toHaveBeenCalled();
+      expect(tx.prospectusSubject.updateMany).not.toHaveBeenCalled();
       expect(tx.scholarDocument.update).toHaveBeenCalledTimes(2);
     });
 
@@ -603,7 +611,7 @@ describe('CoordinatorEnrollmentService', () => {
       });
 
       expect(tx.disbursement.create).not.toHaveBeenCalled();
-      expect(tx.prospectusSubject.update).not.toHaveBeenCalled();
+      expect(tx.prospectusSubject.updateMany).not.toHaveBeenCalled();
       expect(tx.termEnrollment.update).toHaveBeenCalledWith({
         where: { enrollment_id: 44 },
         data: {

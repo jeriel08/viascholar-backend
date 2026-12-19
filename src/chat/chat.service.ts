@@ -143,56 +143,80 @@ export class ChatService {
       },
       include: {
         scholar: {
-          include: { scholar_profile: true },
+          select: {
+            user_id: true,
+            email: true,
+            role: true,
+            scholar_profile: {
+              select: {
+                first_name: true,
+                last_name: true,
+                avatar_url: true,
+              },
+            },
+          },
         },
         coordinator: {
-          include: { employee: true },
-        },
-        messages: {
-          orderBy: { sent_at: 'desc' },
-          take: 1,
+          select: {
+            user_id: true,
+            email: true,
+            role: true,
+            employee: {
+              select: {
+                first_name: true,
+                last_name: true,
+                avatar_url: true,
+              },
+            },
+          },
         },
       },
     });
 
-    // Compute unread count for each conversation
-    const result = await Promise.all(
-      conversations.map(async (conv) => {
-        const unreadCount = await this.prisma.message.count({
-          where: {
-            conversation_id: conv.conversation_id,
-            sender_user_id: { not: userId },
-            is_read: false,
-          },
-        });
+    if (conversations.length === 0) {
+      return [];
+    }
 
-        const isScholar = conv.scholar_user_id === userId;
-        const partnerUser = isScholar ? conv.coordinator : conv.scholar;
-        const partnerProfile = isScholar
-          ? conv.coordinator.employee
-          : conv.scholar.scholar_profile;
-
-        return {
-          conversation_id: conv.conversation_id,
-          subject: conv.subject,
-          status: conv.status,
-          request_note: conv.request_note,
-          last_message_at: conv.last_message_at,
-          last_message_preview: conv.last_message_preview,
-          unread_count: unreadCount,
-          partner: {
-            user_id: partnerUser.user_id,
-            email: partnerUser.email,
-            role: partnerUser.role,
-            first_name: partnerProfile?.first_name || '',
-            last_name: partnerProfile?.last_name || '',
-            avatar_url: partnerProfile?.avatar_url || null,
-          },
-        };
-      }),
+    // Batch unread counts for all conversations in a single groupBy query
+    const conversationIds = conversations.map((c) => c.conversation_id);
+    const unreadGroups = await this.prisma.message.groupBy({
+      by: ['conversation_id'],
+      where: {
+        conversation_id: { in: conversationIds },
+        sender_user_id: { not: userId },
+        is_read: false,
+      },
+      _count: { _all: true },
+    });
+    const unreadMap = new Map<number, number>(
+      unreadGroups.map((g) => [g.conversation_id, g._count._all]),
     );
 
-    return result;
+    return conversations.map((conv) => {
+      const isScholar = conv.scholar_user_id === userId;
+      const partnerUser = isScholar ? conv.coordinator : conv.scholar;
+      const partnerProfile = isScholar
+        ? conv.coordinator.employee
+        : conv.scholar.scholar_profile;
+
+      return {
+        conversation_id: conv.conversation_id,
+        subject: conv.subject,
+        status: conv.status,
+        request_note: conv.request_note,
+        last_message_at: conv.last_message_at,
+        last_message_preview: conv.last_message_preview,
+        unread_count: unreadMap.get(conv.conversation_id) ?? 0,
+        partner: {
+          user_id: partnerUser.user_id,
+          email: partnerUser.email,
+          role: partnerUser.role,
+          first_name: partnerProfile?.first_name || '',
+          last_name: partnerProfile?.last_name || '',
+          avatar_url: partnerProfile?.avatar_url || null,
+        },
+      };
+    });
   }
 
   // Delegated message operations

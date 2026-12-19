@@ -1,0 +1,24 @@
+-- Add missing foreign-key and composite query indexes for hot endpoints
+CREATE INDEX IF NOT EXISTS "users_role_is_active_idx" ON "users"("role", "is_active");
+CREATE INDEX IF NOT EXISTS "scholar_profiles_school_id_idx" ON "scholar_profiles"("school_id");
+CREATE INDEX IF NOT EXISTS "scholar_profiles_academic_baseline_status_idx" ON "scholar_profiles"("academic_baseline_status");
+CREATE INDEX IF NOT EXISTS "applications_scholar_profile_id_idx" ON "applications"("scholar_profile_id");
+CREATE INDEX IF NOT EXISTS "applications_archived_at_status_stage_idx" ON "applications"("archived_at", "status", "stage");
+CREATE INDEX IF NOT EXISTS "grade_reports_scholar_profile_id_submitted_at_idx" ON "grade_reports"("scholar_profile_id", "submitted_at");
+CREATE INDEX IF NOT EXISTS "grade_reports_term_enrollment_id_idx" ON "grade_reports"("term_enrollment_id");
+CREATE INDEX IF NOT EXISTS "grade_reports_appeal_status_idx" ON "grade_reports"("appeal_status");
+CREATE INDEX IF NOT EXISTS "grade_reports_status_idx" ON "grade_reports"("status");
+CREATE INDEX IF NOT EXISTS "grade_reports_academic_year_semester_idx" ON "grade_reports"("academic_year", "semester");
+CREATE INDEX IF NOT EXISTS "contracts_scholar_profile_id_status_idx" ON "contracts"("scholar_profile_id", "status");
+CREATE INDEX IF NOT EXISTS "contracts_status_idx" ON "contracts"("status");
+CREATE INDEX IF NOT EXISTS "disbursements_scholar_profile_id_created_at_idx" ON "disbursements"("scholar_profile_id", "created_at");
+CREATE INDEX IF NOT EXISTS "disbursements_status_created_at_idx" ON "disbursements"("status", "created_at");
+CREATE INDEX IF NOT EXISTS "disbursements_academic_year_semester_idx" ON "disbursements"("academic_year", "semester");
+CREATE INDEX IF NOT EXISTS "scholar_documents_scholar_profile_id_document_type_idx" ON "scholar_documents"("scholar_profile_id", "document_type");
+CREATE INDEX IF NOT EXISTS "scholar_documents_status_uploaded_at_idx" ON "scholar_documents"("status", "uploaded_at");
+CREATE INDEX IF NOT EXISTS "grade_items_report_id_idx" ON "grade_items"("report_id");
+CREATE INDEX IF NOT EXISTS "messages_conversation_id_is_read_sender_user_id_idx" ON "messages"("conversation_id", "is_read", "sender_user_id");
+CREATE INDEX IF NOT EXISTS "messages_conversation_id_sent_at_idx" ON "messages"("conversation_id", "sent_at");
+CREATE INDEX IF NOT EXISTS "audit_logs_user_id_action_created_at_idx" ON "audit_logs"("user_id", "action", "created_at");
+CREATE INDEX IF NOT EXISTS "audit_logs_created_at_idx" ON "audit_logs"("created_at");
+CREATE INDEX IF NOT EXISTS "prospectus_subjects_prospectus_id_status_idx" ON "prospectus_subjects"("prospectus_id", "status");

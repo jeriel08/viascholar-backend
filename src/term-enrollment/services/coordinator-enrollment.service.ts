@@ -125,6 +125,8 @@ export class CoordinatorEnrollmentService {
           .replace(/[^a-z0-9]/g, '')
           .trim();
 
+      const matchedSubjectIds = new Set<number>();
+
       for (const sub of enrolledSubs) {
         const normCode = this.enrollmentOcrService.normalizeSubjectCode(
           sub.subject_code,
@@ -185,15 +187,19 @@ export class CoordinatorEnrollmentService {
         }
 
         if (matchingSubject && matchingSubject.status === 'UNTAKEN') {
-          await tx.prospectusSubject.update({
-            where: { subject_id: matchingSubject.subject_id },
-            data: {
-              status: 'ENROLLED',
-              remarks: `Enrolled in ${enrollment.academic_year} ${enrollment.semester}`,
-            },
-          });
+          matchedSubjectIds.add(matchingSubject.subject_id);
           matchingSubject.status = 'ENROLLED';
         }
+      }
+
+      if (matchedSubjectIds.size > 0) {
+        await tx.prospectusSubject.updateMany({
+          where: { subject_id: { in: Array.from(matchedSubjectIds) } },
+          data: {
+            status: 'ENROLLED',
+            remarks: `Enrolled in ${enrollment.academic_year} ${enrollment.semester}`,
+          },
+        });
       }
     }
 
@@ -250,6 +256,7 @@ export class CoordinatorEnrollmentService {
     });
 
     if (Array.isArray(enrollments)) {
+      const idsToHeal: number[] = [];
       for (const item of enrollments) {
         if (
           item.status === 'COMPLETED' &&
@@ -258,16 +265,19 @@ export class CoordinatorEnrollmentService {
           typeof item.coordinator_notes === 'string' &&
           item.coordinator_notes.includes('Term concluded with CCG submission.')
         ) {
-          await this.prisma.termEnrollment.update({
-            where: { enrollment_id: item.enrollment_id },
-            data: {
-              status: 'PENDING_REVIEW',
-              coordinator_notes: null,
-            },
-          });
+          idsToHeal.push(item.enrollment_id);
           item.status = 'PENDING_REVIEW';
           item.coordinator_notes = null;
         }
+      }
+      if (idsToHeal.length > 0) {
+        await this.prisma.termEnrollment.updateMany({
+          where: { enrollment_id: { in: idsToHeal } },
+          data: {
+            status: 'PENDING_REVIEW',
+            coordinator_notes: null,
+          },
+        });
       }
     }
 
@@ -525,12 +535,12 @@ export class CoordinatorEnrollmentService {
         (ps: any) => ps.status === 'ENROLLED' && ps.remarks === termRemark,
       );
       if (subjectsToRevert.length > 0) {
-        for (const ps of subjectsToRevert) {
-          await this.prisma.prospectusSubject.update({
-            where: { subject_id: ps.subject_id },
-            data: { status: 'UNTAKEN', remarks: null },
-          });
-        }
+        await this.prisma.prospectusSubject.updateMany({
+          where: {
+            subject_id: { in: subjectsToRevert.map((ps: any) => ps.subject_id) },
+          },
+          data: { status: 'UNTAKEN', remarks: null },
+        });
         await this.cacheService.del(
           `baseline:scholar:${enrollment.scholar_profile.user_id}`,
         );
@@ -582,12 +592,12 @@ export class CoordinatorEnrollmentService {
         (ps: any) => ps.status === 'ENROLLED' && ps.remarks === termRemark,
       );
       if (subjectsToRevert.length > 0) {
-        for (const ps of subjectsToRevert) {
-          await this.prisma.prospectusSubject.update({
-            where: { subject_id: ps.subject_id },
-            data: { status: 'UNTAKEN', remarks: null },
-          });
-        }
+        await this.prisma.prospectusSubject.updateMany({
+          where: {
+            subject_id: { in: subjectsToRevert.map((ps: any) => ps.subject_id) },
+          },
+          data: { status: 'UNTAKEN', remarks: null },
+        });
         await this.cacheService.del(
           `baseline:scholar:${enrollment.scholar_profile.user_id}`,
         );

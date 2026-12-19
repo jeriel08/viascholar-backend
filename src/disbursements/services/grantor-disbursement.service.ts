@@ -8,6 +8,10 @@ import { PrismaService } from '../../prisma/prisma.service.js';
 import { AuditService } from '../../audit/audit.service.js';
 import { EventsGateway } from '../../events/events.gateway.js';
 import { AuthorizeDisbursementBatchDto } from '../dto/disbursement.dto.js';
+import {
+  DISBURSEMENT_DOCUMENT_SELECT,
+  DISBURSEMENT_ENROLLMENT_SELECT,
+} from '../../common/prisma-selects.js';
 
 @Injectable()
 export class GrantorDisbursementService {
@@ -56,12 +60,11 @@ export class GrantorDisbursementService {
           },
         },
         term_enrollment: {
-          include: {
-            soa_document: true,
-            cor_document: true,
-          },
+          select: DISBURSEMENT_ENROLLMENT_SELECT,
         },
-        or_document: true,
+        or_document: {
+          select: DISBURSEMENT_DOCUMENT_SELECT,
+        },
         approved_by_employee: {
           select: {
             employee_id: true,
@@ -159,26 +162,26 @@ export class GrantorDisbursementService {
         );
       }
 
-      const updatedRecords: any[] = [];
-      for (const d of targetDisbursements) {
-        const schoolPayee =
-          d.scholar_profile?.school_name || 'University Cashier';
-        const rec = await tx.disbursement.update({
-          where: { disbursement_id: d.disbursement_id },
-          data: {
-            status: 'AUTHORIZED',
-            voucher_number: voucherNumber,
-            check_payee: schoolPayee,
-            payment_method: 'DIRECT_TO_SCHOOL_CHECK',
-            approved_by_employee_id: grantor.employee_id,
-            remarks: dto.remarks
-              ? `${d.remarks || ''}\nGrantor Voucher [${voucherNumber}]: ${dto.remarks}`.trim()
-              : d.remarks,
-          },
-          include: { scholar_profile: true },
-        });
-        updatedRecords.push(rec);
-      }
+      const updatedRecords = await Promise.all(
+        targetDisbursements.map((d) => {
+          const schoolPayee =
+            d.scholar_profile?.school_name || 'University Cashier';
+          return tx.disbursement.update({
+            where: { disbursement_id: d.disbursement_id },
+            data: {
+              status: 'AUTHORIZED',
+              voucher_number: voucherNumber,
+              check_payee: schoolPayee,
+              payment_method: 'DIRECT_TO_SCHOOL_CHECK',
+              approved_by_employee_id: grantor.employee_id,
+              remarks: dto.remarks
+                ? `${d.remarks || ''}\nGrantor Voucher [${voucherNumber}]: ${dto.remarks}`.trim()
+                : d.remarks,
+            },
+            include: { scholar_profile: true },
+          });
+        }),
+      );
 
       return updatedRecords;
     });

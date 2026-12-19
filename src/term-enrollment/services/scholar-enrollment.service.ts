@@ -104,7 +104,7 @@ export class ScholarEnrollmentService {
       return;
     }
     const prospectusSubjectModel = (this.prisma as any).prospectusSubject;
-    if (!prospectusSubjectModel?.update) {
+    if (!prospectusSubjectModel?.updateMany) {
       return;
     }
 
@@ -127,7 +127,7 @@ export class ScholarEnrollmentService {
         .replace(/[^a-z0-9]/g, '')
         .trim();
 
-    let updatedCount = 0;
+    const matchedSubjectIds = new Set<number>();
 
     for (let i = 0; i < enrolledSubjects.length; i++) {
       const sub = enrolledSubjects[i];
@@ -179,22 +179,27 @@ export class ScholarEnrollmentService {
       }
 
       if (matchingSubject && matchingSubject.status === 'UNTAKEN') {
-        await prospectusSubjectModel.update({
-          where: { subject_id: matchingSubject.subject_id },
-          data: {
-            status: 'ENROLLED',
-            remarks: `Enrolled in ${academicYear} ${semester}`,
-          },
-        });
+        matchedSubjectIds.add(matchingSubject.subject_id);
         matchingSubject.status = 'ENROLLED';
-        updatedCount++;
       }
     }
 
-    if (updatedCount > 0 && this.cacheService) {
-      await this.cacheService.del(`baseline:scholar:${scholar.user_id}`);
-      await this.cacheService.del(`baseline:review:${scholar.profile_id}`);
-      await this.cacheService.del(`dashboard:scholar:${scholar.user_id}`);
+    if (matchedSubjectIds.size > 0) {
+      await prospectusSubjectModel.updateMany({
+        where: { subject_id: { in: Array.from(matchedSubjectIds) } },
+        data: {
+          status: 'ENROLLED',
+          remarks: `Enrolled in ${academicYear} ${semester}`,
+        },
+      });
+    }
+
+    if (matchedSubjectIds.size > 0 && this.cacheService) {
+      await Promise.all([
+        this.cacheService.del(`baseline:scholar:${scholar.user_id}`),
+        this.cacheService.del(`baseline:review:${scholar.profile_id}`),
+        this.cacheService.del(`dashboard:scholar:${scholar.user_id}`),
+      ]);
     }
   }
 

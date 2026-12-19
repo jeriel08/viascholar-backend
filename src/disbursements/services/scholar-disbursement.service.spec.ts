@@ -171,13 +171,8 @@ describe('ScholarDisbursementService', () => {
           where: { scholar_profile_id: 11 },
           orderBy: { created_at: 'desc' },
           include: objectMatching({
-            or_document: true,
-            term_enrollment: objectMatching({
-              include: objectMatching({
-                cor_document: true,
-                soa_document: true,
-              }),
-            }),
+            or_document: { select: expect.any(Object) },
+            term_enrollment: { select: expect.any(Object) },
           }),
         }),
       );

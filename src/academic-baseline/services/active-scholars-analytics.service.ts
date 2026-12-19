@@ -31,44 +31,66 @@ export class ActiveScholarsAnalyticsService {
         ],
         user: { is_active: true },
       },
-      include: {
+      select: {
+        profile_id: true,
+        first_name: true,
+        last_name: true,
+        course_of_study: true,
+        school_name: true,
+        current_year_level: true,
+        academic_baseline_status: true,
         user: {
           select: {
             user_id: true,
             email: true,
-            role: true,
-            is_active: true,
           },
         },
-        school_grading_system: true,
+        school_grading_system: {
+          select: {
+            school_name: true,
+            grading_scale: true,
+            highest_grade: true,
+          },
+        },
         grade_reports: {
           orderBy: { submitted_at: 'desc' },
-          include: { grade_items: true },
+          select: {
+            gpa: true,
+            academic_year: true,
+            semester: true,
+            status: true,
+            appeal_status: true,
+            evaluation_flag: true,
+          },
         },
         disbursements: {
           orderBy: { disbursement_id: 'desc' },
-        },
-        contracts: {
-          orderBy: { contract_id: 'desc' },
+          select: {
+            amount: true,
+            status: true,
+            academic_year: true,
+            semester: true,
+            date_claimed: true,
+            date_issued: true,
+          },
         },
         documents: {
           select: {
             document_id: true,
             document_type: true,
             status: true,
-            label: true,
           },
         },
         prospectus: {
-          include: {
+          select: {
+            document_id: true,
+            is_frozen: true,
             subjects: {
               select: {
                 status: true,
                 grade: true,
                 units: true,
-                subject_code: true,
                 year_level: true,
-                semester: true,
               },
             },
           },

@@ -10,6 +10,10 @@ import { EventsGateway } from '../../events/events.gateway.js';
 import { CloudinaryService } from '../../cloudinary/cloudinary.service.js';
 import { LlamaExtractService } from '../../documents/extractors/llama-extract.service.js';
 import { SubmitOfficialReceiptDto } from '../dto/disbursement.dto.js';
+import {
+  DISBURSEMENT_DOCUMENT_SELECT,
+  DISBURSEMENT_ENROLLMENT_SELECT,
+} from '../../common/prisma-selects.js';
 
 @Injectable()
 export class ScholarDisbursementService {
@@ -41,12 +45,11 @@ export class ScholarDisbursementService {
       where: { scholar_profile_id: profile.profile_id },
       orderBy: { created_at: 'desc' },
       include: {
-        or_document: true,
+        or_document: {
+          select: DISBURSEMENT_DOCUMENT_SELECT,
+        },
         term_enrollment: {
-          include: {
-            cor_document: true,
-            soa_document: true,
-          },
+          select: DISBURSEMENT_ENROLLMENT_SELECT,
         },
       },
     });
@@ -79,27 +82,27 @@ export class ScholarDisbursementService {
       throw new BadRequestException('File size must not exceed 15MB.');
     }
 
-    // 1. Upload to Cloudinary
-    const uploadResult = await this.cloudinaryService.uploadDocument(
-      file,
-      'viascholar/disbursements/receipts',
-    );
-
-    // 2. Extract OCR data with LlamaParse
-    let extractedData: any = null;
-    try {
-      extractedData = await this.llamaExtractService.extractOfficialReceiptData(
-        {
-          buffer: file.buffer,
-          fileName: file.originalname,
-          mimeType: file.mimetype,
-        },
-      );
-    } catch (err: any) {
-      this.logger.warn(
-        `Failed to OCR Official Receipt "${file.originalname}": ${err?.message || err}`,
-      );
-    }
+    // Upload to Cloudinary and run LlamaExtract OCR concurrently
+    const [uploadResult, extractedData] = await Promise.all([
+      this.cloudinaryService.uploadDocument(
+        file,
+        'viascholar/disbursements/receipts',
+      ),
+      (async () => {
+        try {
+          return await this.llamaExtractService.extractOfficialReceiptData({
+            buffer: file.buffer,
+            fileName: file.originalname,
+            mimeType: file.mimetype,
+          });
+        } catch (err: any) {
+          this.logger.warn(
+            `Failed to OCR Official Receipt "${file.originalname}": ${err?.message || err}`,
+          );
+          return null;
+        }
+      })(),
+    ]);
 
     return {
       file_url: uploadResult.secure_url,

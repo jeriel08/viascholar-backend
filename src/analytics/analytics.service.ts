@@ -329,7 +329,9 @@ export class AnalyticsService {
           allEnrollments,
           allDisbursements,
         ] = await Promise.all([
-          this.prisma.systemSetting.findFirst(),
+          typeof this.settingsService?.getSettings === 'function'
+            ? this.settingsService.getSettings()
+            : this.prisma.systemSetting.findFirst(),
           this.prisma.scholarProfile.findMany({
             where: {
               user: { role: Role.SCHOLAR },
@@ -337,12 +339,37 @@ export class AnalyticsService {
               ...(query.track ? { scholarship_track: query.track } : {}),
               ...(query.course ? { course_of_study: query.course } : {}),
             },
-            include: {
+            select: {
+              profile_id: true,
+              first_name: true,
+              last_name: true,
+              school_name: true,
+              course_of_study: true,
+              scholarship_track: true,
+              current_year_level: true,
+              academic_baseline_status: true,
+              archived_at: true,
+              archive_reason: true,
               user: { select: { user_id: true, email: true } },
-              school_grading_system: true,
-              school: true,
+              school_grading_system: {
+                select: {
+                  school_name: true,
+                  grading_scale: true,
+                  passing_grade: true,
+                  failing_grade: true,
+                  highest_grade: true,
+                },
+              },
+              school: { select: { school_name: true } },
               grade_reports: {
-                include: {
+                select: {
+                  academic_year: true,
+                  semester: true,
+                  gpa: true,
+                  status: true,
+                  is_eligible: true,
+                  appeal_status: true,
+                  evaluation_flag: true,
                   document: {
                     select: {
                       document_type: true,
@@ -354,17 +381,29 @@ export class AnalyticsService {
                 orderBy: { submitted_at: 'desc' },
               },
               enrollments: {
-                include: {
+                select: {
+                  academic_year: true,
+                  semester: true,
+                  status: true,
+                  year_level: true,
+                  total_assessment: true,
                   cor_document: { select: { status: true } },
                   soa_document: { select: { status: true } },
                 },
                 orderBy: { created_at: 'desc' },
               },
               disbursements: {
+                select: {
+                  academic_year: true,
+                  semester: true,
+                  status: true,
+                  amount: true,
+                },
                 orderBy: { disbursement_id: 'desc' },
               },
               prospectus: {
-                include: {
+                select: {
+                  is_frozen: true,
                   subjects: {
                     select: {
                       units: true,
@@ -392,18 +431,16 @@ export class AnalyticsService {
             select: {
               academic_year: true,
               semester: true,
-              total_assessment: true,
               status: true,
               cor_document: { select: { status: true } },
               soa_document: { select: { status: true } },
             },
           }),
           this.prisma.disbursement.findMany({
+            distinct: ['academic_year', 'semester'],
             select: {
               academic_year: true,
               semester: true,
-              amount: true,
-              status: true,
             },
           }),
         ]);

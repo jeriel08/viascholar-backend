@@ -11,6 +11,10 @@ import {
   RecordCheckIssuanceDto,
   SettleOfficialReceiptDto,
 } from '../dto/disbursement.dto.js';
+import {
+  DISBURSEMENT_ENROLLMENT_SELECT,
+  DISBURSEMENT_OR_QUEUE_SELECT,
+} from '../../common/prisma-selects.js';
 
 @Injectable()
 export class CoordinatorDisbursementService {
@@ -89,12 +93,11 @@ export class CoordinatorDisbursementService {
           },
         },
         term_enrollment: {
-          include: {
-            cor_document: true,
-            soa_document: true,
-          },
+          select: DISBURSEMENT_ENROLLMENT_SELECT,
         },
-        or_document: true,
+        or_document: {
+          select: DISBURSEMENT_OR_QUEUE_SELECT,
+        },
         approved_by_employee: {
           select: {
             employee_id: true,

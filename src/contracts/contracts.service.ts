@@ -167,13 +167,18 @@ export class ContractsService {
     dto: CreateContractDto,
     signatureFile?: Buffer,
   ) {
-    const scholar = await this.prisma.scholarProfile.findUnique({
-      where: { profile_id: dto.scholar_profile_id },
-      include: {
-        applications: { orderBy: { submitted_at: 'desc' }, take: 1 },
-        user: true,
-      },
-    });
+    const [scholar, issuer] = await Promise.all([
+      this.prisma.scholarProfile.findUnique({
+        where: { profile_id: dto.scholar_profile_id },
+        include: {
+          applications: { orderBy: { submitted_at: 'desc' }, take: 1 },
+          user: true,
+        },
+      }),
+      this.prisma.employee.findUnique({
+        where: { user_id: actorUserId },
+      }),
+    ]);
 
     if (!scholar) {
       throw new NotFoundException(
@@ -188,9 +193,6 @@ export class ContractsService {
       );
     }
 
-    const issuer = await this.prisma.employee.findUnique({
-      where: { user_id: actorUserId },
-    });
     const grantorName =
       this.formatEmployeeName(issuer) || 'FLLSP SCHOLARSHIP COMMITTEE';
 
@@ -201,24 +203,19 @@ export class ContractsService {
     let grantorSigBuffer: Buffer | undefined;
     let grantorSignatureUrl: string | undefined;
     let grantorSignedAt: Date | undefined;
+    let sigUploadPromise: Promise<{ secure_url: string }> | undefined;
 
     if (incomingSigBuffer) {
       grantorSigBuffer = incomingSigBuffer;
-      const sigUpload = await this.cloudinaryService.uploadBuffer(
+      grantorSignedAt = new Date();
+      // Start signature upload immediately so it overlaps with local PDF generation
+      // while preserving Cloudinary call order (#1 grantor-signatures, #2 draft-contracts).
+      sigUploadPromise = this.cloudinaryService.uploadBuffer(
         incomingSigBuffer,
         'viascholar/grantor-signatures',
         `grantor_sig_${actorUserId}_${Date.now()}`,
         'image',
       );
-      grantorSignatureUrl = sigUpload.secure_url;
-      grantorSignedAt = new Date();
-
-      if (dto.save_signature !== false && issuer) {
-        await this.prisma.employee.update({
-          where: { employee_id: issuer.employee_id },
-          data: { signature_url: grantorSignatureUrl },
-        });
-      }
     } else if (dto.use_saved_signature !== false && issuer?.signature_url) {
       grantorSigBuffer = await this.fetchImageBuffer(issuer.signature_url);
       if (grantorSigBuffer) {
@@ -243,29 +240,48 @@ export class ContractsService {
 
     const termYear = `A.Y. ${baseEffective.getFullYear()}-${expiryDate.getFullYear()}`;
 
-    // Auto-generate draft PDF with pre-filled student details & optional grantor signature
+    // Auto-generate draft PDF in parallel with grantor signature upload (if any)
+    const draftPdfPromise = this.pdfStamperService.generateUnsignedDraft({
+      studentName,
+      studentEmail,
+      phoneNumber: scholar.phone_number || undefined,
+      address: scholar.student_address || undefined,
+      studentNumber: scholar.student_number || undefined,
+      schoolName: scholar.school_name || undefined,
+      schoolAddress: scholar.school_address || undefined,
+      courseName: scholar.course_of_study || undefined,
+      termYear,
+      scholarshipName:
+        scholar.scholarship_track ||
+        'Francisco & Laureanne Lorenzo Scholarship Program (FLLSP)',
+      contractNumber: dto.contract_number,
+      effectiveDate,
+      grantorName,
+      grantorSignatureBuffer: grantorSigBuffer,
+      grantorSignedAt,
+    });
+
     let draftPdfBuffer: Buffer;
     try {
-      draftPdfBuffer = await this.pdfStamperService.generateUnsignedDraft({
-        studentName,
-        studentEmail,
-        phoneNumber: scholar.phone_number || undefined,
-        address: scholar.student_address || undefined,
-        studentNumber: scholar.student_number || undefined,
-        schoolName: scholar.school_name || undefined,
-        schoolAddress: scholar.school_address || undefined,
-        courseName: scholar.course_of_study || undefined,
-        termYear,
-        scholarshipName:
-          scholar.scholarship_track ||
-          'Francisco & Laureanne Lorenzo Scholarship Program (FLLSP)',
-        contractNumber: dto.contract_number,
-        effectiveDate,
-        grantorName,
-        grantorSignatureBuffer: grantorSigBuffer,
-        grantorSignedAt,
-      });
-    } catch {
+      const [sigUpload, generatedDraft] = await Promise.all([
+        sigUploadPromise,
+        draftPdfPromise,
+      ]);
+      if (sigUpload) {
+        grantorSignatureUrl = sigUpload.secure_url;
+      }
+      draftPdfBuffer = generatedDraft;
+    } catch (err) {
+      // Wait for sigUploadPromise to settle cleanly if draft generation threw
+      if (sigUploadPromise) {
+        await sigUploadPromise.catch(() => undefined);
+      }
+      if (
+        err instanceof BadRequestException ||
+        (sigUploadPromise && !grantorSignatureUrl && err)
+      ) {
+        throw err;
+      }
       if (grantorSigBuffer) {
         throw new BadRequestException(
           'Unsupported grantor signature image format. Please draw your signature or upload a valid PNG/JPG image.',
@@ -274,13 +290,28 @@ export class ContractsService {
       throw new BadRequestException('Failed to generate contract draft PDF.');
     }
 
-    // Upload draft PDF to Cloudinary
-    const draftUpload = await this.cloudinaryService.uploadBuffer(
+    // Upload draft PDF to Cloudinary and persist saved grantor signature in parallel
+    const draftUploadPromise = this.cloudinaryService.uploadBuffer(
       draftPdfBuffer,
       'viascholar/draft-contracts',
       `draft_${dto.contract_number}_${Date.now()}`,
       'auto',
     );
+    const saveSignaturePromise =
+      incomingSigBuffer &&
+      grantorSignatureUrl &&
+      dto.save_signature !== false &&
+      issuer
+        ? this.prisma.employee.update({
+            where: { employee_id: issuer.employee_id },
+            data: { signature_url: grantorSignatureUrl },
+          })
+        : Promise.resolve(null);
+
+    const [draftUpload] = await Promise.all([
+      draftUploadPromise,
+      saveSignaturePromise,
+    ]);
 
     const contract = await this.prisma.contract.create({
       data: {

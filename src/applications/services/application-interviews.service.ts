@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service.js';
@@ -28,6 +29,7 @@ function isEndorsedStage(stage?: string | null): boolean {
 
 @Injectable()
 export class ApplicationInterviewsService {
+  private readonly logger = new Logger(ApplicationInterviewsService.name);
   constructor(
     private prisma: PrismaService,
     private auditService: AuditService,
@@ -366,10 +368,22 @@ export class ApplicationInterviewsService {
 
     if (shouldIssueFreshRoom) {
       if (currentMeetingLink) {
-        await this.googleCalendarService.closeMeetSpace(currentMeetingLink);
+        void Promise.resolve(
+          this.googleCalendarService.closeMeetSpace(currentMeetingLink),
+        ).catch((err) => {
+          this.logger.warn(
+            `Failed to close old Meet space during reschedule: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        });
       }
       if (eventId) {
-        await this.googleCalendarService.deleteInterviewEvent(eventId);
+        void Promise.resolve(
+          this.googleCalendarService.deleteInterviewEvent(eventId),
+        ).catch((err) => {
+          this.logger.warn(
+            `Failed to delete old calendar event during reschedule: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        });
       }
 
       const staffEmail = employee.user?.email;
@@ -559,12 +573,22 @@ export class ApplicationInterviewsService {
 
     // Best effort — close Meet space & delete calendar event (neither throws).
     if (meetingLinkToClose) {
-      await this.googleCalendarService.closeMeetSpace(meetingLinkToClose);
+      void Promise.resolve(
+        this.googleCalendarService.closeMeetSpace(meetingLinkToClose),
+      ).catch((err) => {
+        this.logger.warn(
+          `Failed to close Meet space during cancel: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      });
     }
     if (calendarEventToDelete) {
-      await this.googleCalendarService.deleteInterviewEvent(
-        calendarEventToDelete,
-      );
+      void Promise.resolve(
+        this.googleCalendarService.deleteInterviewEvent(calendarEventToDelete),
+      ).catch((err) => {
+        this.logger.warn(
+          `Failed to delete calendar event during cancel: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      });
     }
 
     const endorsed = isEndorsedStage(application.stage);
@@ -704,7 +728,13 @@ export class ApplicationInterviewsService {
     const meetingLinkToClose =
       meeting?.meeting_link ?? application.interview_meeting_link;
     if (meetingLinkToClose) {
-      await this.googleCalendarService.closeMeetSpace(meetingLinkToClose);
+      void Promise.resolve(
+        this.googleCalendarService.closeMeetSpace(meetingLinkToClose),
+      ).catch((err) => {
+        this.logger.warn(
+          `Failed to close Meet space during interview completion: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      });
     }
 
     const now = new Date();
@@ -852,7 +882,13 @@ export class ApplicationInterviewsService {
     const meetingLinkToClose =
       meeting?.meeting_link ?? application.interview_meeting_link;
     if (meetingLinkToClose) {
-      await this.googleCalendarService.closeMeetSpace(meetingLinkToClose);
+      void Promise.resolve(
+        this.googleCalendarService.closeMeetSpace(meetingLinkToClose),
+      ).catch((err) => {
+        this.logger.warn(
+          `Failed to close Meet space during interview no-show: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      });
     }
 
     const now = new Date();

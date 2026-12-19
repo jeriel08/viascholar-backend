@@ -85,21 +85,29 @@ export class ContractSigningService {
       'Student';
     const studentEmail = contract.scholar_profile.user?.email || 'N/A';
 
-    // 1. Audit log
-    await this.auditService.log(
-      userId,
-      'CONTRACT_CHANGE_REQUESTED',
-      `Student requested changes for Contract #${contract.contract_number} (ID ${contractId}). Reason: ${dto.reason}`,
-    );
+    // 1. Audit log & resolve staff recipients concurrently
+    const [, staffEmails] = await Promise.all([
+      this.auditService.log(
+        userId,
+        'CONTRACT_CHANGE_REQUESTED',
+        `Student requested changes for Contract #${contract.contract_number} (ID ${contractId}). Reason: ${dto.reason}`,
+      ),
+      this.mailService.getStaffEmails(),
+    ]);
 
-    // 2. Dispatch email notification to staff
-    const staffEmails = await this.mailService.getStaffEmails();
+    // 2. Dispatch email notification to staff without blocking HTTP response
     if (staffEmails.length > 0) {
-      await this.mailService.sendContractChangeRequestToStaff(staffEmails, {
-        studentName,
-        studentEmail,
-        contractNumber: contract.contract_number,
-        reason: dto.reason,
+      void Promise.resolve(
+        this.mailService.sendContractChangeRequestToStaff(staffEmails, {
+          studentName,
+          studentEmail,
+          contractNumber: contract.contract_number,
+          reason: dto.reason,
+        }),
+      ).catch((err) => {
+        this.logger.warn(
+          `Failed to send contract change request email for Contract #${contract.contract_number}: ${err instanceof Error ? err.message : String(err)}`,
+        );
       });
     }
 

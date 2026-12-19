@@ -803,7 +803,11 @@ export class DeadlinesService {
     );
 
     if (dto.notify_scholars) {
-      await this.broadcastNewDeadlineNotification(created);
+      void this.broadcastNewDeadlineNotification(created).catch((err) => {
+        this.logger.warn(
+          `Failed to broadcast new deadline ${created.deadline_id}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      });
     }
 
     await this.invalidateDeadlineCaches();
@@ -1458,95 +1462,124 @@ export class DeadlinesService {
       follow_up_id: number;
     }> = [];
 
-    for (const scholar of scholars) {
-      const deliveredChannels: string[] = [];
-      let conversationId: number | null = null;
-      const studentName =
-        `${scholar.first_name || ''} ${scholar.last_name || ''}`.trim() ||
-        'Scholar';
+    const FOLLOW_UP_CONCURRENCY = 5;
+    for (let i = 0; i < scholars.length; i += FOLLOW_UP_CONCURRENCY) {
+      const batch = scholars.slice(i, i + FOLLOW_UP_CONCURRENCY);
+      const batchResults = await Promise.all(
+        batch.map(async (scholar) => {
+          const studentName =
+            `${scholar.first_name || ''} ${scholar.last_name || ''}`.trim() ||
+            'Scholar';
 
-      if (useChat && scholar.user_id) {
-        try {
-          const convo = await this.chatService.getOrCreateConversation(
-            staffUserId,
-            {
-              target_user_id: scholar.user_id,
-              subject: `${reqLabel} — A.Y. ${deadline.academic_year} ${deadline.semester}`,
+          // Overlap email dispatch with the chat -> notification chain per scholar
+          const emailTask =
+            useEmail && scholar.user?.email
+              ? (async () => {
+                  try {
+                    await this.mailService.sendDeadlineFollowUpEmail(
+                      scholar.user.email,
+                      {
+                        studentName,
+                        requirementLabel: reqLabel,
+                        academicYear: deadline.academic_year,
+                        semester: deadline.semester,
+                        dueDateLabel,
+                        isOverdue,
+                        daysOverdue,
+                        coordinatorName,
+                        message: trimmedMsg,
+                        actionPath,
+                      },
+                    );
+                    return true;
+                  } catch (err) {
+                    this.logger.warn(
+                      `Failed to send email follow-up to ${scholar.user.email}: ${err}`,
+                    );
+                    return false;
+                  }
+                })()
+              : Promise.resolve(false);
+
+          const chatAndNotifyTask = (async () => {
+            let conversationId: number | null = null;
+            let chatSent = false;
+            let inAppSent = false;
+
+            if (useChat && scholar.user_id) {
+              try {
+                const convo = await this.chatService.getOrCreateConversation(
+                  staffUserId,
+                  {
+                    target_user_id: scholar.user_id,
+                    subject: `${reqLabel} — A.Y. ${deadline.academic_year} ${deadline.semester}`,
+                  },
+                );
+                conversationId = convo.conversation_id;
+                await this.chatMessagesService.sendMessage(
+                  staffUserId,
+                  convo.conversation_id,
+                  { message_text: trimmedMsg },
+                );
+                chatSent = true;
+              } catch (err) {
+                this.logger.warn(
+                  `Failed to send chat follow-up to scholar user ${scholar.user_id}: ${err}`,
+                );
+              }
+            }
+
+            if (useNotification && scholar.user_id) {
+              try {
+                await this.notificationsService.notifyUser(scholar.user_id, {
+                  title: isOverdue
+                    ? `Follow-Up: ${reqLabel} Overdue`
+                    : `Reminder: ${reqLabel}`,
+                  message: trimmedMsg,
+                  category: 'deadline',
+                  link: conversationId
+                    ? `/scholarMessage?conversationId=${conversationId}`
+                    : actionPath,
+                });
+                inAppSent = true;
+              } catch (err) {
+                this.logger.warn(
+                  `Failed to send in-app notification to scholar user ${scholar.user_id}: ${err}`,
+                );
+              }
+            }
+
+            return { conversationId, chatSent, inAppSent };
+          })();
+
+          const [emailSent, { conversationId, chatSent, inAppSent }] =
+            await Promise.all([emailTask, chatAndNotifyTask]);
+
+          const deliveredChannels: string[] = [];
+          if (chatSent) deliveredChannels.push('CHAT');
+          if (emailSent) deliveredChannels.push('EMAIL');
+          if (inAppSent) deliveredChannels.push('IN_APP');
+
+          const saved = await this.prisma.deadlineFollowUp.create({
+            data: {
+              deadline_id: deadline.deadline_id,
+              scholar_profile_id: scholar.profile_id,
+              sent_by_user_id: staffUserId,
+              channels: deliveredChannels,
+              conversation_id: conversationId,
+              message_text: trimmedMsg,
             },
-          );
-          conversationId = convo.conversation_id;
-          await this.chatMessagesService.sendMessage(
-            staffUserId,
-            convo.conversation_id,
-            { message_text: trimmedMsg },
-          );
-          deliveredChannels.push('CHAT');
-        } catch (err) {
-          this.logger.warn(
-            `Failed to send chat follow-up to scholar user ${scholar.user_id}: ${err}`,
-          );
-        }
-      }
-
-      if (useEmail && scholar.user?.email) {
-        try {
-          await this.mailService.sendDeadlineFollowUpEmail(scholar.user.email, {
-            studentName,
-            requirementLabel: reqLabel,
-            academicYear: deadline.academic_year,
-            semester: deadline.semester,
-            dueDateLabel,
-            isOverdue,
-            daysOverdue,
-            coordinatorName,
-            message: trimmedMsg,
-            actionPath,
           });
-          deliveredChannels.push('EMAIL');
-        } catch (err) {
-          this.logger.warn(
-            `Failed to send email follow-up to ${scholar.user.email}: ${err}`,
-          );
-        }
-      }
 
-      if (useNotification && scholar.user_id) {
-        try {
-          await this.notificationsService.notifyUser(scholar.user_id, {
-            title: isOverdue
-              ? `Follow-Up: ${reqLabel} Overdue`
-              : `Reminder: ${reqLabel}`,
-            message: trimmedMsg,
-            category: 'deadline',
-            link: conversationId
-              ? `/scholarMessage?conversationId=${conversationId}`
-              : actionPath,
-          });
-          deliveredChannels.push('IN_APP');
-        } catch (err) {
-          this.logger.warn(
-            `Failed to send in-app notification to scholar user ${scholar.user_id}: ${err}`,
-          );
-        }
-      }
-
-      const saved = await this.prisma.deadlineFollowUp.create({
-        data: {
-          deadline_id: deadline.deadline_id,
-          scholar_profile_id: scholar.profile_id,
-          sent_by_user_id: staffUserId,
-          channels: deliveredChannels,
-          conversation_id: conversationId,
-          message_text: trimmedMsg,
-        },
-      });
-
-      results.push({
-        scholar_profile_id: scholar.profile_id,
-        channels: deliveredChannels,
-        conversation_id: conversationId,
-        follow_up_id: saved.follow_up_id,
-      });
+          return {
+            scholar_profile_id: scholar.profile_id,
+            channels: deliveredChannels,
+            conversation_id: conversationId,
+            follow_up_id: saved.follow_up_id,
+          };
+        }),
+      );
+      results.push(...batchResults);
     }
 
     await this.auditService.log(
