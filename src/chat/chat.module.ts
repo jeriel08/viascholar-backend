@@ -7,6 +7,6 @@ import { ChatRequestsService } from './services/chat-requests.service.js';
 @Module({
   controllers: [ChatController],
   providers: [ChatService, ChatMessagesService, ChatRequestsService],
-  exports: [ChatService, ChatMessagesService, ChatRequestsService],
+  exports: [ChatService, ChatMessagesService],
 })
 export class ChatModule {}

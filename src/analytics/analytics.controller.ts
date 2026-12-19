@@ -5,6 +5,7 @@ import { RolesGuard } from '../auth/decorators/roles.guard.js';
 import { Roles } from '../auth/decorators/roles.decorator.js';
 import { Role } from '../generated/prisma/enums.js';
 import { AnalyticsService } from './analytics.service.js';
+import { AnalyticsAiService } from './analytics-ai.service.js';
 import { AnalyticsQueryDto, ExplainChartDto } from './dto/analytics.dto.js';
 
 @ApiTags('Analytics')
@@ -12,7 +13,10 @@ import { AnalyticsQueryDto, ExplainChartDto } from './dto/analytics.dto.js';
 @UseGuards(AuthGuard('jwt'), RolesGuard)
 @Controller('analytics')
 export class AnalyticsController {
-  constructor(private readonly analyticsService: AnalyticsService) {}
+  constructor(
+    private readonly analyticsService: AnalyticsService,
+    private readonly analyticsAiService: AnalyticsAiService,
+  ) {}
 
   @Get('summary')
   @Roles(Role.GRANTOR, Role.COORDINATOR, Role.ADMIN)
@@ -37,6 +41,6 @@ export class AnalyticsController {
       'Generate LLM / AI narrative explanation and statistical interpretation for a chart or metric',
   })
   explainChart(@Body() dto: ExplainChartDto) {
-    return this.analyticsService.explainChartWithAi(dto);
+    return this.analyticsAiService.explainChartWithAi(dto);
   }
 }

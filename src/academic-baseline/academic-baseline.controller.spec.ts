@@ -3,7 +3,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { BadRequestException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { AcademicBaselineController } from './academic-baseline.controller.js';
-import { AcademicBaselineService } from './academic-baseline.service.js';
+import { ScholarBaselineService } from './services/scholar-baseline.service.js';
+import { BaselineDocumentIngestionService } from './services/baseline-document-ingestion.service.js';
+import { CoordinatorBaselineService } from './services/coordinator-baseline.service.js';
+import { ActiveScholarsAnalyticsService } from './services/active-scholars-analytics.service.js';
 import { AcademicChangeRequestService } from './services/academic-change-request.service.js';
 import { ROLES_KEY } from '../auth/decorators/roles.decorator.js';
 import { Role } from '../generated/prisma/enums.js';
@@ -42,6 +45,7 @@ describe('AcademicBaselineController', () => {
       uploadProspectus: vi.fn(),
       updateProspectusSubjects: vi.fn(),
       submitForReview: vi.fn(),
+      getProspectusHistoryByProfileId: vi.fn(),
       getCoordinatorPendingBaselines: vi.fn(),
       getCoordinatorActiveScholars: vi.fn(),
       getCoordinatorScholarDetails: vi.fn(),
@@ -64,7 +68,19 @@ describe('AcademicBaselineController', () => {
       controllers: [AcademicBaselineController],
       providers: [
         {
-          provide: AcademicBaselineService,
+          provide: ScholarBaselineService,
+          useValue: serviceMock,
+        },
+        {
+          provide: BaselineDocumentIngestionService,
+          useValue: serviceMock,
+        },
+        {
+          provide: CoordinatorBaselineService,
+          useValue: serviceMock,
+        },
+        {
+          provide: ActiveScholarsAnalyticsService,
           useValue: serviceMock,
         },
         {

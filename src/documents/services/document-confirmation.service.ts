@@ -8,6 +8,7 @@ import { AuditService } from '../../audit/audit.service.js';
 import { MailService } from '../../mail/mail.service.js';
 import { EventsGateway } from '../../events/events.gateway.js';
 import { ConfirmDocumentDto } from '../dto/confirm-document.dto.js';
+import { normalizeSubjectCode as normalizeSubjectCodeShared } from '../../common/utils/subject-matching.util.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import { Role } from '../../generated/prisma/enums.js';
 import { NotificationsService } from '../../notifications/notifications.service.js';
@@ -497,13 +498,6 @@ export class DocumentConfirmationService {
     return updated;
   }
   private normalizeSubjectCode(code?: string): string {
-    if (!code) return '';
-    return code
-      .trim()
-      .toUpperCase()
-      .replace(/[\s\-_./\\]+/g, '')
-      .replace(/(?<=[A-Z])III$/g, '3')
-      .replace(/(?<=[A-Z])II$/g, '2')
-      .replace(/(?<=[A-Z])I$/g, '1');
+    return normalizeSubjectCodeShared(code);
   }
 }

@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { LlamaExtractService } from '../documents/extractors/llama-extract.service.js';
 import { InputDocumentFile } from '../documents/extractors/document-extractor.interface.js';
+import { normalizeSubjectCode as normalizeSubjectCodeShared } from '../common/utils/subject-matching.util.js';
 
 export interface NormalizedProspectusSubject {
   subject_code: string;
@@ -42,14 +43,7 @@ export class ProspectusOcrService {
    * Cleans and standardizes subject codes for robust fuzzy matching (e.g. "IT - 101 A" -> "IT101A")
    */
   normalizeSubjectCode(code: string): string {
-    if (!code) return '';
-    return code
-      .trim()
-      .toUpperCase()
-      .replace(/[\s\-_.\/\\]+/g, '')
-      .replace(/(?<=[A-Z])III$/g, '3')
-      .replace(/(?<=[A-Z])II$/g, '2')
-      .replace(/(?<=[A-Z])I$/g, '1');
+    return normalizeSubjectCodeShared(code);
   }
 
   /**

@@ -5,6 +5,5 @@ import { ArchiveService } from './archive.service.js';
 @Module({
   controllers: [ArchiveController],
   providers: [ArchiveService],
-  exports: [ArchiveService],
 })
 export class ArchiveModule {}

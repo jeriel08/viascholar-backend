@@ -1,5 +1,6 @@
 import { Injectable, BadRequestException, Logger } from '@nestjs/common';
 import { PDFDocument } from 'pdf-lib';
+import { appendDocumentToPdf } from '../utils/pdf-merge.util.js';
 
 export interface ProcessedDocumentFile {
   buffer: Buffer;
@@ -70,42 +71,11 @@ export class PdfMergerService {
           continue;
         }
 
-        if (mime.includes('pdf')) {
-          const sourceDoc = await PDFDocument.load(buffer, {
-            ignoreEncryption: true,
-          });
-          const pageIndices = sourceDoc.getPageIndices();
-          const copiedPages = await mergedPdf.copyPages(sourceDoc, pageIndices);
-          copiedPages.forEach((page) => mergedPdf.addPage(page));
-        } else if (mime.includes('jpeg') || mime.includes('jpg')) {
-          const embeddedImage = await mergedPdf.embedJpg(buffer);
-          const page = mergedPdf.addPage([
-            embeddedImage.width,
-            embeddedImage.height,
-          ]);
-          page.drawImage(embeddedImage, {
-            x: 0,
-            y: 0,
-            width: embeddedImage.width,
-            height: embeddedImage.height,
-          });
-        } else if (mime.includes('png')) {
-          const embeddedImage = await mergedPdf.embedPng(buffer);
-          const page = mergedPdf.addPage([
-            embeddedImage.width,
-            embeddedImage.height,
-          ]);
-          page.drawImage(embeddedImage, {
-            x: 0,
-            y: 0,
-            width: embeddedImage.width,
-            height: embeddedImage.height,
-          });
-        } else {
-          throw new BadRequestException(
-            `Unsupported file format (${file.mimetype}) for multi-page merging. Please upload JPG, PNG, or PDF files.`,
-          );
-        }
+        await appendDocumentToPdf(
+          mergedPdf,
+          { buffer, mimeType: file.mimetype, fileName: file.originalname },
+          { strict: true, index },
+        );
       }
 
       if (mergedPdf.getPageCount() === 0) {

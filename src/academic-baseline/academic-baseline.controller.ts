@@ -28,7 +28,10 @@ import {
 import { RolesGuard } from '../auth/decorators/roles.guard.js';
 import { Roles } from '../auth/decorators/roles.decorator.js';
 import { Role } from '../generated/prisma/enums.js';
-import { AcademicBaselineService } from './academic-baseline.service.js';
+import { ScholarBaselineService } from './services/scholar-baseline.service.js';
+import { BaselineDocumentIngestionService } from './services/baseline-document-ingestion.service.js';
+import { CoordinatorBaselineService } from './services/coordinator-baseline.service.js';
+import { ActiveScholarsAnalyticsService } from './services/active-scholars-analytics.service.js';
 import { AcademicChangeRequestService } from './services/academic-change-request.service.js';
 import {
   CreateAcademicChangeRequestDto,
@@ -53,7 +56,10 @@ interface AuthenticatedRequest {
 @Controller('academic-baseline')
 export class AcademicBaselineController {
   constructor(
-    private readonly baselineService: AcademicBaselineService,
+    private readonly scholarBaselineService: ScholarBaselineService,
+    private readonly baselineDocumentIngestionService: BaselineDocumentIngestionService,
+    private readonly coordinatorBaselineService: CoordinatorBaselineService,
+    private readonly activeScholarsAnalyticsService: ActiveScholarsAnalyticsService,
     private readonly changeRequestService: AcademicChangeRequestService,
   ) {}
 
@@ -102,7 +108,7 @@ export class AcademicBaselineController {
     @Request() req: AuthenticatedRequest,
     @Query('refresh') refresh?: string,
   ) {
-    return this.baselineService.getScholarBaselineState(
+    return this.scholarBaselineService.getScholarBaselineState(
       req.user.user_id,
       refresh === 'true',
     );
@@ -118,7 +124,7 @@ export class AcademicBaselineController {
     @Request() req: AuthenticatedRequest,
     @Query('refresh') refresh?: string,
   ) {
-    return this.baselineService.getScholarDashboardSummary(
+    return this.scholarBaselineService.getScholarDashboardSummary(
       req.user.user_id,
       refresh === 'true',
     );
@@ -134,7 +140,10 @@ export class AcademicBaselineController {
     @Request() req: AuthenticatedRequest,
     @Body() dto: SelectSchoolDto,
   ) {
-    return this.baselineService.selectOrProposeSchool(req.user.user_id, dto);
+    return this.scholarBaselineService.selectOrProposeSchool(
+      req.user.user_id,
+      dto,
+    );
   }
 
   @Throttle({ default: { limit: 10, ttl: 60000 } })
@@ -163,7 +172,10 @@ export class AcademicBaselineController {
     @UploadedFiles() files: Express.Multer.File[],
   ) {
     this.validateUploadedFiles(files);
-    return this.baselineService.uploadProspectus(req.user.user_id, files);
+    return this.baselineDocumentIngestionService.uploadProspectus(
+      req.user.user_id,
+      files,
+    );
   }
 
   @Put('prospectus/subjects')
@@ -176,7 +188,10 @@ export class AcademicBaselineController {
     @Request() req: AuthenticatedRequest,
     @Body() dto: BatchUpdateSubjectsDto,
   ) {
-    return this.baselineService.updateProspectusSubjects(req.user.user_id, dto);
+    return this.scholarBaselineService.updateProspectusSubjects(
+      req.user.user_id,
+      dto,
+    );
   }
 
   @Post('submit-for-review')
@@ -186,7 +201,7 @@ export class AcademicBaselineController {
       'Scholar finalizes checklist and submits baseline for coordinator audit',
   })
   submitForReview(@Request() req: AuthenticatedRequest) {
-    return this.baselineService.submitForReview(req.user.user_id);
+    return this.scholarBaselineService.submitForReview(req.user.user_id);
   }
 
   @Get('prospectus/history')
@@ -196,7 +211,9 @@ export class AcademicBaselineController {
       'Scholar retrieves archived previous prospectuses, programs, and grades',
   })
   getMyProspectusHistory(@Request() req: AuthenticatedRequest) {
-    return this.baselineService.getScholarProspectusHistory(req.user.user_id);
+    return this.scholarBaselineService.getScholarProspectusHistory(
+      req.user.user_id,
+    );
   }
 
   // ==========================================
@@ -210,7 +227,7 @@ export class AcademicBaselineController {
       'Coordinator lists all scholars awaiting baseline review or frozen',
   })
   getPendingBaselines() {
-    return this.baselineService.getCoordinatorPendingBaselines();
+    return this.coordinatorBaselineService.getCoordinatorPendingBaselines();
   }
 
   @Get('coordinator/active-scholars')
@@ -220,7 +237,7 @@ export class AcademicBaselineController {
       'Coordinator lists all active scholars with real-time academic standing & financial summary',
   })
   getActiveScholars() {
-    return this.baselineService.getCoordinatorActiveScholars();
+    return this.activeScholarsAnalyticsService.getCoordinatorActiveScholars();
   }
 
   @Get('coordinator/scholars/:scholarProfileId/details')
@@ -232,7 +249,9 @@ export class AcademicBaselineController {
   getScholarDetails(
     @Param('scholarProfileId', ParseIntPipe) scholarProfileId: number,
   ) {
-    return this.baselineService.getCoordinatorScholarDetails(scholarProfileId);
+    return this.activeScholarsAnalyticsService.getCoordinatorScholarDetails(
+      scholarProfileId,
+    );
   }
 
   @Get('coordinator/scholars/:scholarProfileId/prospectus-history')
@@ -244,7 +263,7 @@ export class AcademicBaselineController {
   getCoordinatorScholarProspectusHistory(
     @Param('scholarProfileId', ParseIntPipe) scholarProfileId: number,
   ) {
-    return this.baselineService.getCoordinatorScholarProspectusHistory(
+    return this.scholarBaselineService.getProspectusHistoryByProfileId(
       scholarProfileId,
     );
   }
@@ -259,7 +278,7 @@ export class AcademicBaselineController {
     @Param('scholarProfileId', ParseIntPipe) scholarProfileId: number,
     @Query('refresh') refresh?: string,
   ) {
-    return this.baselineService.getCoordinatorBaselineReview(
+    return this.coordinatorBaselineService.getCoordinatorBaselineReview(
       scholarProfileId,
       refresh === 'true',
     );
@@ -276,7 +295,7 @@ export class AcademicBaselineController {
     @Param('prospectusId', ParseIntPipe) prospectusId: number,
     @Body() dto: BatchUpdateSubjectsDto,
   ) {
-    return this.baselineService.coordinatorUpdateSubjects(
+    return this.coordinatorBaselineService.coordinatorUpdateSubjects(
       req.user.user_id,
       prospectusId,
       dto,
@@ -294,7 +313,7 @@ export class AcademicBaselineController {
     @Param('prospectusId', ParseIntPipe) prospectusId: number,
     @Body() dto: FreezeBaselineDto,
   ) {
-    return this.baselineService.freezeBaseline(
+    return this.coordinatorBaselineService.freezeBaseline(
       req.user.user_id,
       prospectusId,
       dto,
@@ -311,7 +330,7 @@ export class AcademicBaselineController {
     @Request() req: AuthenticatedRequest,
     @Param('prospectusId', ParseIntPipe) prospectusId: number,
   ) {
-    return this.baselineService.unfreezeBaseline(
+    return this.coordinatorBaselineService.unfreezeBaseline(
       req.user.user_id,
       prospectusId,
     );
@@ -328,7 +347,7 @@ export class AcademicBaselineController {
     @Param('prospectusId', ParseIntPipe) prospectusId: number,
     @Body() dto: RequestProspectusReuploadDto,
   ) {
-    return this.baselineService.requestProspectusReupload(
+    return this.coordinatorBaselineService.requestProspectusReupload(
       req.user.user_id,
       prospectusId,
       dto,

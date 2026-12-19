@@ -1,3 +1,7 @@
+import { evaluateGwaThreshold } from '../../settings/utils/school-grading-evaluator.util.js';
+
+export { evaluateGwaThreshold };
+
 /**
  * Pure calculation utilities for Scholar GWA calculation and health evaluation across diverse grading scales.
  */
@@ -49,47 +53,6 @@ export function calculateScholarGwa(
   }
 
   return gradeThreshold;
-}
-
-/**
- * Evaluates if computed GWA meets retention threshold across different grading scales.
- * e.g., A 90% threshold translates to:
- * - 90.00 on a 100% percentage scale
- * - 3.50 on UM's 4.0 scale (where 2.0 = 75%, 4.0 = 100%, 3.50 = 90%)
- * - 1.80 on USEP / UP 5.0 scale (where 3.0 = 75%, 1.0 = 100%, 1.80 = 90%)
- */
-export function evaluateGwaThreshold(
-  gwa: number,
-  globalThresholdPercent: number,
-  schoolConfig?: any,
-): boolean {
-  if (!schoolConfig || schoolConfig.grading_scale === 'PERCENTAGE_100') {
-    return gwa >= globalThresholdPercent;
-  }
-
-  const highest = Number(schoolConfig.highest_grade ?? 1.0);
-  const passing = Number(schoolConfig.passing_grade ?? 3.0);
-  const failing = Number(schoolConfig.failing_grade ?? 5.0);
-
-  const normalizedPercent = Math.max(
-    75,
-    Math.min(100, globalThresholdPercent),
-  );
-
-  if (highest < failing) {
-    // Inverted 5-point scale (e.g. 1.0 highest, 3.0 passing at 75%)
-    // 90% translates to: 3.0 - ((90 - 75) / 25) * (3.0 - 1.0) = 1.80
-    const thresholdGwa =
-      passing - ((normalizedPercent - 75) / 25) * (passing - highest);
-    return gwa <= Number(thresholdGwa.toFixed(2));
-  } else {
-    // Ascending scale (e.g. UM 4.0: 4.0 highest, 2.0 passing at 75%, 3.50 retention at 90%)
-    const thresholdGwa =
-      normalizedPercent <= 90
-        ? passing + ((normalizedPercent - 75) / 15) * 1.5
-        : 3.5 + ((normalizedPercent - 90) / 10) * (highest - 3.5);
-    return gwa >= Number(thresholdGwa.toFixed(2));
-  }
 }
 
 /**

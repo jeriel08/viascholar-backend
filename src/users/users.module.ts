@@ -15,12 +15,5 @@ import { SidebarBadgesService } from './services/sidebar-badges.service.js';
     GrantorDashboardService,
     SidebarBadgesService,
   ],
-  exports: [
-    UsersService,
-    AdminDashboardService,
-    CoordinatorDashboardService,
-    GrantorDashboardService,
-    SidebarBadgesService,
-  ],
 })
 export class UsersModule {}

@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { LlamaExtractService } from '../../documents/extractors/llama-extract.service.js';
 import { InputDocumentFile } from '../../documents/extractors/document-extractor.interface.js';
+import { normalizeSubjectCode as normalizeSubjectCodeShared } from '../../common/utils/subject-matching.util.js';
 
 export interface ExtractedCorSubject {
   subject_code: string;
@@ -65,14 +66,7 @@ export class EnrollmentOcrService {
   constructor(private readonly llamaExtractService: LlamaExtractService) {}
 
   normalizeSubjectCode(code: string): string {
-    if (!code) return '';
-    return code
-      .trim()
-      .toUpperCase()
-      .replace(/[\s\-_.\/\\]+/g, '')
-      .replace(/(?<=[A-Z])III$/g, '3')
-      .replace(/(?<=[A-Z])II$/g, '2')
-      .replace(/(?<=[A-Z])I$/g, '1');
+    return normalizeSubjectCodeShared(code);
   }
 
   normalizeSemester(sem: string): string {

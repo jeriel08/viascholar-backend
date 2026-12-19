@@ -8,6 +8,7 @@ import {
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { AuditService } from '../../audit/audit.service.js';
 import { SettingsService } from '../../settings/settings.service.js';
+import { findMatchingProspectusSubject } from '../../common/utils/subject-matching.util.js';
 import { EventsGateway } from '../../events/events.gateway.js';
 import { SelectSchoolDto } from '../dto/select-school.dto.js';
 import { BatchUpdateSubjectsDto } from '../dto/batch-update-subjects.dto.js';
@@ -183,17 +184,6 @@ export class ScholarBaselineService {
               orderBy: { created_at: 'desc' },
             })) || [];
 
-          const normalizeCode = (code: string) =>
-            (code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-          const getBaseCode = (code: string) =>
-            normalizeCode(code).replace(/(LAB|LEC|L)$/, '');
-          const normalizeTitle = (title: string) =>
-            (title || '')
-              .toLowerCase()
-              .replace(/\b(lab|laboratory|lec|lecture)\b/g, '')
-              .replace(/[^a-z0-9]/g, '')
-              .trim();
-
           for (const enr of enrollments) {
             const enrCreatedMs = enr.created_at
               ? new Date(enr.created_at).getTime()
@@ -227,52 +217,10 @@ export class ScholarBaselineService {
             if (enr.status === 'PENDING_REVIEW' || enr.status === 'APPROVED') {
               const enrolledSubs = (enr.enrolled_subjects as any[]) || [];
               for (const sub of enrolledSubs) {
-                let matchingSubject = sub.curriculum_subject_id
-                  ? subjects.find(
-                      (ps: any) =>
-                        ps.subject_id === Number(sub.curriculum_subject_id),
-                    )
-                  : undefined;
-
-                if (!matchingSubject && sub.subject_code) {
-                  const normCode = normalizeCode(sub.subject_code);
-                  matchingSubject = subjects.find(
-                    (ps: any) => normalizeCode(ps.subject_code) === normCode,
-                  );
-                }
-
-                if (!matchingSubject && sub.subject_code) {
-                  const baseCode = getBaseCode(sub.subject_code);
-                  if (baseCode) {
-                    matchingSubject =
-                      subjects.find(
-                        (ps: any) =>
-                          getBaseCode(ps.subject_code) === baseCode &&
-                          ps.status === 'UNTAKEN',
-                      ) ||
-                      subjects.find(
-                        (ps: any) => getBaseCode(ps.subject_code) === baseCode,
-                      );
-                  }
-                }
-
-                if (!matchingSubject && sub.descriptive_title) {
-                  const normTitle = normalizeTitle(sub.descriptive_title);
-                  if (normTitle.length > 3) {
-                    matchingSubject =
-                      subjects.find(
-                        (ps: any) =>
-                          ps.descriptive_title &&
-                          normalizeTitle(ps.descriptive_title) === normTitle &&
-                          ps.status === 'UNTAKEN',
-                      ) ||
-                      subjects.find(
-                        (ps: any) =>
-                          ps.descriptive_title &&
-                          normalizeTitle(ps.descriptive_title) === normTitle,
-                      );
-                  }
-                }
+                const matchingSubject = findMatchingProspectusSubject(
+                  subjects,
+                  sub,
+                );
 
                 if (matchingSubject && matchingSubject.status === 'UNTAKEN') {
                   const remark = `Enrolled in ${enr.academic_year} ${enr.semester}`;

@@ -20,6 +20,5 @@ import { CloudinaryModule } from '../cloudinary/cloudinary.module.js';
   ],
   controllers: [AuthController],
   providers: [AuthService, ProfileService, JwtStrategy],
-  exports: [AuthService, ProfileService, JwtStrategy, PassportModule],
 })
 export class AuthModule {}

@@ -15,10 +15,5 @@ import { GoogleCalendarModule } from '../google-calendar/google-calendar.module.
     InterviewExpiryScheduler,
   ],
   controllers: [ApplicationsController],
-  exports: [
-    ApplicationsService,
-    ApplicationInterviewsService,
-    ApplicationStageService,
-  ],
 })
 export class ApplicationsModule {}

@@ -8,6 +8,7 @@ import {
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { AuditService } from '../../audit/audit.service.js';
 import { EventsGateway } from '../../events/events.gateway.js';
+import { findMatchingProspectusSubject } from '../../common/utils/subject-matching.util.js';
 import { Role } from '../../generated/prisma/enums.js';
 import { NotificationsService } from '../../notifications/notifications.service.js';
 import {
@@ -118,75 +119,24 @@ export class CoordinatorEnrollmentService {
     ) {
       const prospectusSubjects =
         enrollment.scholar_profile.prospectus.subjects || [];
-      const normalizeTitle = (title: string) =>
-        (title || '')
-          .toLowerCase()
-          .replace(/\b(lab|laboratory|lec|lecture)\b/g, '')
-          .replace(/[^a-z0-9]/g, '')
-          .trim();
-
       const matchedSubjectIds = new Set<number>();
 
       for (const sub of enrolledSubs) {
-        const normCode = this.enrollmentOcrService.normalizeSubjectCode(
-          sub.subject_code,
+        const matchingSubject = findMatchingProspectusSubject(
+          prospectusSubjects,
+          sub,
+          {
+            codeFirst: true,
+            normalizeCode: (c) =>
+              this.enrollmentOcrService.normalizeSubjectCode(c),
+          },
         );
-        let matchingSubject = prospectusSubjects.find(
-          (ps: any) =>
-            this.enrollmentOcrService.normalizeSubjectCode(ps.subject_code) ===
-            normCode,
-        );
-
-        if (!matchingSubject && sub.curriculum_subject_id) {
-          matchingSubject = prospectusSubjects.find(
-            (ps: any) => ps.subject_id === Number(sub.curriculum_subject_id),
-          );
-        }
 
         if (
-          !matchingSubject &&
-          typeof (this.enrollmentOcrService as any).getBaseSubjectCode ===
-            'function'
+          matchingSubject &&
+          matchingSubject.status === 'UNTAKEN' &&
+          matchingSubject.subject_id !== undefined
         ) {
-          const baseCode = (
-            this.enrollmentOcrService as any
-          ).getBaseSubjectCode(sub.subject_code);
-          if (baseCode) {
-            matchingSubject =
-              prospectusSubjects.find(
-                (ps: any) =>
-                  (this.enrollmentOcrService as any).getBaseSubjectCode(
-                    ps.subject_code,
-                  ) === baseCode && ps.status === 'UNTAKEN',
-              ) ||
-              prospectusSubjects.find(
-                (ps: any) =>
-                  (this.enrollmentOcrService as any).getBaseSubjectCode(
-                    ps.subject_code,
-                  ) === baseCode,
-              );
-          }
-        }
-
-        if (!matchingSubject && sub.descriptive_title) {
-          const normTitle = normalizeTitle(sub.descriptive_title);
-          if (normTitle.length > 3) {
-            matchingSubject =
-              prospectusSubjects.find(
-                (ps: any) =>
-                  ps.descriptive_title &&
-                  normalizeTitle(ps.descriptive_title) === normTitle &&
-                  ps.status === 'UNTAKEN',
-              ) ||
-              prospectusSubjects.find(
-                (ps: any) =>
-                  ps.descriptive_title &&
-                  normalizeTitle(ps.descriptive_title) === normTitle,
-              );
-          }
-        }
-
-        if (matchingSubject && matchingSubject.status === 'UNTAKEN') {
           matchedSubjectIds.add(matchingSubject.subject_id);
           matchingSubject.status = 'ENROLLED';
         }

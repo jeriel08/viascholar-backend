@@ -8,6 +8,10 @@ import {
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { AuditService } from '../../audit/audit.service.js';
 import { EventsGateway } from '../../events/events.gateway.js';
+import {
+  findMatchingProspectusSubject,
+  normalizeSubjectCode as normalizeSubjectCodeShared,
+} from '../../common/utils/subject-matching.util.js';
 import { CloudinaryService } from '../../cloudinary/cloudinary.service.js';
 import { PdfMergerService } from '../../documents/services/pdf-merger.service.js';
 import { EnrollmentOcrService } from './enrollment-ocr.service.js';
@@ -112,20 +116,7 @@ export class ScholarEnrollmentService {
       typeof (this.enrollmentOcrService as any)?.normalizeSubjectCode ===
       'function'
         ? (this.enrollmentOcrService as any).normalizeSubjectCode(code)
-        : (code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-
-    const getBaseCode = (code: string) =>
-      typeof (this.enrollmentOcrService as any)?.getBaseSubjectCode ===
-      'function'
-        ? (this.enrollmentOcrService as any).getBaseSubjectCode(code)
-        : normalizeCode(code).replace(/(LAB|LEC|L)$/, '');
-
-    const normalizeTitle = (title: string) =>
-      (title || '')
-        .toLowerCase()
-        .replace(/\b(lab|laboratory|lec|lecture)\b/g, '')
-        .replace(/[^a-z0-9]/g, '')
-        .trim();
+        : normalizeSubjectCodeShared(code);
 
     const matchedSubjectIds = new Set<number>();
 
@@ -135,48 +126,15 @@ export class ScholarEnrollmentService {
       const targetId =
         sub.curriculum_subject_id || auditItem?.curriculum_subject_id;
 
-      let matchingSubject = targetId
-        ? prospectusSubjects.find(
-            (ps: any) => ps.subject_id === Number(targetId),
-          )
-        : undefined;
-
-      if (!matchingSubject && sub.subject_code) {
-        const normCode = normalizeCode(sub.subject_code);
-        matchingSubject = prospectusSubjects.find(
-          (ps: any) => normalizeCode(ps.subject_code) === normCode,
-        );
-      }
-
-      if (!matchingSubject && sub.subject_code) {
-        const baseCode = getBaseCode(sub.subject_code);
-        if (baseCode) {
-          matchingSubject =
-            prospectusSubjects.find(
-              (ps: any) =>
-                getBaseCode(ps.subject_code) === baseCode &&
-                ps.status === 'UNTAKEN',
-            ) ||
-            prospectusSubjects.find(
-              (ps: any) => getBaseCode(ps.subject_code) === baseCode,
-            );
-        }
-      }
-
-      if (!matchingSubject && sub.descriptive_title) {
-        const normTitle = normalizeTitle(sub.descriptive_title);
-        if (normTitle.length > 3) {
-          matchingSubject =
-            prospectusSubjects.find(
-              (ps: any) =>
-                normalizeTitle(ps.descriptive_title) === normTitle &&
-                ps.status === 'UNTAKEN',
-            ) ||
-            prospectusSubjects.find(
-              (ps: any) => normalizeTitle(ps.descriptive_title) === normTitle,
-            );
-        }
-      }
+      const matchingSubject = findMatchingProspectusSubject(
+        prospectusSubjects,
+        {
+          curriculum_subject_id: targetId,
+          subject_code: sub.subject_code,
+          descriptive_title: sub.descriptive_title,
+        },
+        { normalizeCode },
+      );
 
       if (matchingSubject && matchingSubject.status === 'UNTAKEN') {
         matchedSubjectIds.add(matchingSubject.subject_id);
@@ -784,10 +742,11 @@ export class ScholarEnrollmentService {
     });
   }
 
-  // 2. Upload and parse COR document
-  async uploadAndParseCor(
+  private async prepareUnlockedUpload(
     userId: number,
     fileOrFiles: Express.Multer.File | Express.Multer.File[],
+    mergedPrefix: string,
+    missingMsg: string,
   ) {
     const scholar = await this.getScholarProfile(userId);
     const lock = await this.getAcademicStandingLock(scholar.profile_id);
@@ -795,6 +754,189 @@ export class ScholarEnrollmentService {
       throw new BadRequestException(lock.message);
     }
     const file = await this.prepareEnrollmentFile(
+      fileOrFiles,
+      mergedPrefix,
+      missingMsg,
+    );
+    return { scholar, file };
+  }
+
+  private async validateAndResolveUploadTerm(extractedData: {
+    academic_year?: string | null;
+    semester?: string | null;
+  }) {
+    const resolvedTerm = await this.getResolvedAcademicTerm();
+    const policyCheck = validateEnrollmentTermAgainstPolicy(
+      extractedData.academic_year,
+      extractedData.semester,
+      resolvedTerm,
+    );
+    if (!policyCheck.allowed) {
+      throw new BadRequestException(policyCheck.reason);
+    }
+    return {
+      resolvedTerm,
+      ay: extractedData.academic_year || resolvedTerm.effective_academic_year,
+      sem: extractedData.semester || resolvedTerm.effective_semester,
+    };
+  }
+
+  private async deleteUnverifiedDocument(documentId: number): Promise<void> {
+    const oldDoc = await this.prisma.scholarDocument.findUnique({
+      where: { document_id: documentId },
+    });
+    if (oldDoc && oldDoc.status !== 'VERIFIED') {
+      await this.prisma.scholarDocument
+        .delete({ where: { document_id: documentId } })
+        .catch(() => {});
+    }
+  }
+
+  private async cleanupMismatchedDrafts(
+    draftList: any[],
+    ay: string,
+    sem: string,
+    existingDraft: any,
+    ownField: 'cor_document_id' | 'soa_document_id',
+    peerField: 'cor_document_id' | 'soa_document_id',
+  ) {
+    const mismatchedDrafts = draftList.filter(
+      (d) => d.academic_year !== ay || d.semester !== sem,
+    );
+    const carriedPeerDraft = !existingDraft?.[peerField]
+      ? mismatchedDrafts.find((d) => d[peerField] != null)
+      : undefined;
+
+    for (const md of mismatchedDrafts) {
+      const ownDocId = md[ownField];
+      if (
+        ownDocId &&
+        (ownField !== 'soa_document_id' || ownDocId !== md[peerField]) &&
+        ownDocId !== existingDraft?.[ownField] &&
+        ownDocId !== carriedPeerDraft?.[peerField]
+      ) {
+        await this.deleteUnverifiedDocument(ownDocId);
+      }
+      await this.prisma.termEnrollment.delete({
+        where: { enrollment_id: md.enrollment_id },
+      });
+    }
+
+    return carriedPeerDraft;
+  }
+
+  private createEnrollmentDocument(
+    scholarProfileId: number,
+    file: Express.Multer.File,
+    fileUrl: string,
+    documentType:
+      | 'CERTIFICATE_OF_REGISTRATION'
+      | 'STATEMENT_OF_ACCOUNT'
+      | 'CONSOLIDATED_MATRICULATION',
+    labelPrefix: string,
+    extractedData: {
+      academic_year?: string | null;
+      semester?: string | null;
+    },
+  ) {
+    return this.prisma.scholarDocument.create({
+      data: {
+        scholar_profile_id: scholarProfileId,
+        document_type: documentType,
+        label: `${labelPrefix} - ${extractedData.academic_year || 'Current'} ${extractedData.semester || ''}`,
+        file_name: file.originalname,
+        file_url: fileUrl,
+        file_size: `${(file.size / 1024).toFixed(1)} KB`,
+        file_type: file.mimetype.includes('pdf') ? 'pdf' : 'image',
+        status: 'PASSED_PRECHECK',
+        extracted_data: extractedData as any,
+      },
+    });
+  }
+
+  private buildBillingBreakdown(extractedData: any) {
+    return {
+      tuition_fee: extractedData.tuition_fee,
+      lab_fees: extractedData.lab_fees,
+      misc_fees: extractedData.misc_fees,
+      other_fees: extractedData.other_fees,
+      previous_balance: extractedData.previous_balance,
+      discounts: extractedData.discounts,
+      net_balance_due:
+        extractedData.net_balance_due ?? extractedData.total_assessment,
+    };
+  }
+
+  private buildCrossDocAuditMeta(
+    side: 'cor' | 'soa',
+    extractedData: any,
+    peerData: any,
+    ay: string,
+    sem: string,
+  ): Record<string, any> {
+    const peerSide = side === 'cor' ? 'soa' : 'cor';
+    const meta: Record<string, any> = {
+      [`${side}StudentId`]: extractedData.student_number,
+      [`${side}StudentName`]: extractedData.student_name,
+      academicYear: ay,
+      semester: sem,
+    };
+
+    if (peerData) {
+      if (extractedData.academic_year) {
+        meta[`${side}AcademicYear`] = extractedData.academic_year;
+      }
+      if (extractedData.semester) {
+        meta[`${side}Semester`] = extractedData.semester;
+      }
+      if (peerData.student_number) {
+        meta[`${peerSide}StudentId`] = String(peerData.student_number);
+      }
+      if (peerData.student_name) {
+        meta[`${peerSide}StudentName`] = String(peerData.student_name);
+      }
+      if (peerData.academic_year) {
+        meta[`${peerSide}AcademicYear`] = String(peerData.academic_year);
+      }
+      if (peerData.semester) {
+        meta[`${peerSide}Semester`] = String(peerData.semester);
+      }
+    }
+
+    return meta;
+  }
+
+  private async upsertEnrollmentDraft(params: {
+    scholarProfileId: number;
+    ay: string;
+    sem: string;
+    createData: Record<string, any>;
+    updateData: Record<string, any>;
+  }) {
+    return this.prisma.termEnrollment.upsert({
+      where: {
+        scholar_profile_id_academic_year_semester: {
+          scholar_profile_id: params.scholarProfileId,
+          academic_year: params.ay,
+          semester: params.sem,
+        },
+      },
+      create: params.createData as any,
+      update: params.updateData as any,
+      include: {
+        cor_document: true,
+        soa_document: true,
+      },
+    });
+  }
+
+  // 2. Upload and parse COR document
+  async uploadAndParseCor(
+    userId: number,
+    fileOrFiles: Express.Multer.File | Express.Multer.File[],
+  ) {
+    const { scholar, file } = await this.prepareUnlockedUpload(
+      userId,
       fileOrFiles,
       'cor',
       'No COR file uploaded.',
@@ -807,19 +949,7 @@ export class ScholarEnrollmentService {
       mimeType: file.mimetype,
     });
 
-    const resolvedTerm = await this.getResolvedAcademicTerm();
-    const policyCheck = validateEnrollmentTermAgainstPolicy(
-      extractedData.academic_year,
-      extractedData.semester,
-      resolvedTerm,
-    );
-    if (!policyCheck.allowed) {
-      throw new BadRequestException(policyCheck.reason);
-    }
-
-    const ay =
-      extractedData.academic_year || resolvedTerm.effective_academic_year;
-    const sem = extractedData.semester || resolvedTerm.effective_semester;
+    const { ay, sem } = await this.validateAndResolveUploadTerm(extractedData);
     const yr = extractedData.year_level || scholar.current_year_level || 1;
 
     const allDrafts = await this.prisma.termEnrollment.findMany({
@@ -861,63 +991,28 @@ export class ScholarEnrollmentService {
       },
     });
     if (existingDraft?.cor_document_id) {
-      const oldDoc = await this.prisma.scholarDocument.findUnique({
-        where: { document_id: existingDraft.cor_document_id },
-      });
-      if (oldDoc && oldDoc.status !== 'VERIFIED') {
-        await this.prisma.scholarDocument
-          .delete({
-            where: { document_id: existingDraft.cor_document_id },
-          })
-          .catch(() => {});
-      }
+      await this.deleteUnverifiedDocument(existingDraft.cor_document_id);
     }
 
     // Check for any other active DRAFT rows with a different academic_year/semester
     // (e.g. an Assessment/SOA uploaded first that defaulted to a different term)
-    const mismatchedDrafts = draftList.filter(
-      (d) => d.academic_year !== ay || d.semester !== sem,
+    const carriedSoaDraft = await this.cleanupMismatchedDrafts(
+      draftList,
+      ay,
+      sem,
+      existingDraft,
+      'cor_document_id',
+      'soa_document_id',
     );
-    const carriedSoaDraft = !existingDraft?.soa_document_id
-      ? mismatchedDrafts.find((d) => d.soa_document_id != null)
-      : undefined;
 
-    for (const md of mismatchedDrafts) {
-      if (
-        md.cor_document_id &&
-        md.cor_document_id !== existingDraft?.cor_document_id &&
-        md.cor_document_id !== carriedSoaDraft?.soa_document_id
-      ) {
-        const oldDoc = await this.prisma.scholarDocument.findUnique({
-          where: { document_id: md.cor_document_id },
-        });
-        if (oldDoc && oldDoc.status !== 'VERIFIED') {
-          await this.prisma.scholarDocument
-            .delete({
-              where: { document_id: md.cor_document_id },
-            })
-            .catch(() => {});
-        }
-      }
-      await this.prisma.termEnrollment.delete({
-        where: { enrollment_id: md.enrollment_id },
-      });
-    }
-
-    // Save ScholarDocument
-    const doc = await this.prisma.scholarDocument.create({
-      data: {
-        scholar_profile_id: scholar.profile_id,
-        document_type: 'CERTIFICATE_OF_REGISTRATION',
-        label: `COR - ${extractedData.academic_year || 'Current'} ${extractedData.semester || ''}`,
-        file_name: file.originalname,
-        file_url: uploadRes.secure_url,
-        file_size: `${(file.size / 1024).toFixed(1)} KB`,
-        file_type: file.mimetype.includes('pdf') ? 'pdf' : 'image',
-        status: 'PASSED_PRECHECK',
-        extracted_data: extractedData as any,
-      },
-    });
+    const doc = await this.createEnrollmentDocument(
+      scholar.profile_id,
+      file,
+      uploadRes.secure_url,
+      'CERTIFICATE_OF_REGISTRATION',
+      'COR',
+      extractedData,
+    );
 
     const peerSoaId =
       carriedSoaDraft?.soa_document_id &&
@@ -931,37 +1026,10 @@ export class ScholarEnrollmentService {
       ? await this.findDocExtractedData(peerSoaId)
       : null;
 
-    const corAuditMeta: Record<string, any> = {
-      corStudentId: extractedData.student_number,
-      corStudentName: extractedData.student_name,
-      academicYear: ay,
-      semester: sem,
-    };
-    if (peerSoaData) {
-      if (extractedData.academic_year) {
-        corAuditMeta.corAcademicYear = extractedData.academic_year;
-      }
-      if (extractedData.semester) {
-        corAuditMeta.corSemester = extractedData.semester;
-      }
-      if (peerSoaData.student_number) {
-        corAuditMeta.soaStudentId = String(peerSoaData.student_number);
-      }
-      if (peerSoaData.student_name) {
-        corAuditMeta.soaStudentName = String(peerSoaData.student_name);
-      }
-      if (peerSoaData.academic_year) {
-        corAuditMeta.soaAcademicYear = String(peerSoaData.academic_year);
-      }
-      if (peerSoaData.semester) {
-        corAuditMeta.soaSemester = String(peerSoaData.semester);
-      }
-    }
-
     const auditResult = await this.auditEngineService.runAudit(
       scholar.profile_id,
       extractedData.subjects || [],
-      corAuditMeta,
+      this.buildCrossDocAuditMeta('cor', extractedData, peerSoaData, ay, sem),
     );
 
     const carriedSoaFields = carriedSoaDraft
@@ -973,15 +1041,11 @@ export class ScholarEnrollmentService {
         }
       : {};
 
-    const draft = await this.prisma.termEnrollment.upsert({
-      where: {
-        scholar_profile_id_academic_year_semester: {
-          scholar_profile_id: scholar.profile_id,
-          academic_year: ay,
-          semester: sem,
-        },
-      },
-      create: {
+    const draft = await this.upsertEnrollmentDraft({
+      scholarProfileId: scholar.profile_id,
+      ay,
+      sem,
+      createData: {
         scholar_profile_id: scholar.profile_id,
         academic_year: ay,
         semester: sem,
@@ -996,7 +1060,7 @@ export class ScholarEnrollmentService {
         cross_doc_reconciliation: auditResult.cross_doc_reconciliation as any,
         ...carriedSoaFields,
       },
-      update: {
+      updateData: {
         cor_document_id: doc.document_id,
         enrolled_subjects: extractedData.subjects as any,
         total_units: extractedData.total_units || 0,
@@ -1004,10 +1068,6 @@ export class ScholarEnrollmentService {
         audit_flags: auditResult.flags as any,
         cross_doc_reconciliation: auditResult.cross_doc_reconciliation as any,
         ...carriedSoaFields,
-      },
-      include: {
-        cor_document: true,
-        soa_document: true,
       },
     });
 
@@ -1025,12 +1085,8 @@ export class ScholarEnrollmentService {
     userId: number,
     fileOrFiles: Express.Multer.File | Express.Multer.File[],
   ) {
-    const scholar = await this.getScholarProfile(userId);
-    const lock = await this.getAcademicStandingLock(scholar.profile_id);
-    if (lock.is_locked) {
-      throw new BadRequestException(lock.message);
-    }
-    const file = await this.prepareEnrollmentFile(
+    const { scholar, file } = await this.prepareUnlockedUpload(
+      userId,
       fileOrFiles,
       'soa',
       'No SOA file uploaded.',
@@ -1043,19 +1099,7 @@ export class ScholarEnrollmentService {
       mimeType: file.mimetype,
     });
 
-    const resolvedTerm = await this.getResolvedAcademicTerm();
-    const policyCheck = validateEnrollmentTermAgainstPolicy(
-      extractedData.academic_year,
-      extractedData.semester,
-      resolvedTerm,
-    );
-    if (!policyCheck.allowed) {
-      throw new BadRequestException(policyCheck.reason);
-    }
-
-    let ay =
-      extractedData.academic_year || resolvedTerm.effective_academic_year;
-    let sem = extractedData.semester || resolvedTerm.effective_semester;
+    let { ay, sem } = await this.validateAndResolveUploadTerm(extractedData);
     let yr = scholar.current_year_level || 1;
 
     const allDrafts = await this.prisma.termEnrollment.findMany({
@@ -1089,7 +1133,7 @@ export class ScholarEnrollmentService {
       'viascholar/enrollment/soa',
     );
 
-    // Clean up old draft SOA document if re-uploading
+    // Clean up old draft SOA document if re-uploading (skip consolidated docs sharing cor_document_id)
     const existingDraft = await this.prisma.termEnrollment.findFirst({
       where: {
         scholar_profile_id: scholar.profile_id,
@@ -1102,72 +1146,28 @@ export class ScholarEnrollmentService {
       existingDraft?.soa_document_id &&
       existingDraft.soa_document_id !== existingDraft.cor_document_id
     ) {
-      const oldDoc = await this.prisma.scholarDocument.findUnique({
-        where: { document_id: existingDraft.soa_document_id },
-      });
-      if (oldDoc && oldDoc.status !== 'VERIFIED') {
-        await this.prisma.scholarDocument
-          .delete({
-            where: { document_id: existingDraft.soa_document_id },
-          })
-          .catch(() => {});
-      }
+      await this.deleteUnverifiedDocument(existingDraft.soa_document_id);
     }
 
-    const mismatchedDrafts = activeDrafts.filter(
-      (d) => d.academic_year !== ay || d.semester !== sem,
+    const carriedCorDraft = await this.cleanupMismatchedDrafts(
+      activeDrafts,
+      ay,
+      sem,
+      existingDraft,
+      'soa_document_id',
+      'cor_document_id',
     );
-    const carriedCorDraft = !existingDraft?.cor_document_id
-      ? mismatchedDrafts.find((d) => d.cor_document_id != null)
-      : undefined;
 
-    for (const md of mismatchedDrafts) {
-      if (
-        md.soa_document_id &&
-        md.soa_document_id !== md.cor_document_id &&
-        md.soa_document_id !== existingDraft?.soa_document_id &&
-        md.soa_document_id !== carriedCorDraft?.cor_document_id
-      ) {
-        const oldDoc = await this.prisma.scholarDocument.findUnique({
-          where: { document_id: md.soa_document_id },
-        });
-        if (oldDoc && oldDoc.status !== 'VERIFIED') {
-          await this.prisma.scholarDocument
-            .delete({
-              where: { document_id: md.soa_document_id },
-            })
-            .catch(() => {});
-        }
-      }
-      await this.prisma.termEnrollment.delete({
-        where: { enrollment_id: md.enrollment_id },
-      });
-    }
+    const doc = await this.createEnrollmentDocument(
+      scholar.profile_id,
+      file,
+      uploadRes.secure_url,
+      'STATEMENT_OF_ACCOUNT',
+      'SOA',
+      extractedData,
+    );
 
-    const doc = await this.prisma.scholarDocument.create({
-      data: {
-        scholar_profile_id: scholar.profile_id,
-        document_type: 'STATEMENT_OF_ACCOUNT',
-        label: `SOA - ${extractedData.academic_year || 'Current'} ${extractedData.semester || ''}`,
-        file_name: file.originalname,
-        file_url: uploadRes.secure_url,
-        file_size: `${(file.size / 1024).toFixed(1)} KB`,
-        file_type: file.mimetype.includes('pdf') ? 'pdf' : 'image',
-        status: 'PASSED_PRECHECK',
-        extracted_data: extractedData as any,
-      },
-    });
-
-    const billingBreakdown = {
-      tuition_fee: extractedData.tuition_fee,
-      lab_fees: extractedData.lab_fees,
-      misc_fees: extractedData.misc_fees,
-      other_fees: extractedData.other_fees,
-      previous_balance: extractedData.previous_balance,
-      discounts: extractedData.discounts,
-      net_balance_due:
-        extractedData.net_balance_due ?? extractedData.total_assessment,
-    };
+    const billingBreakdown = this.buildBillingBreakdown(extractedData);
 
     const existingEnrollment = await this.prisma.termEnrollment.findFirst({
       where: {
@@ -1195,37 +1195,10 @@ export class ScholarEnrollmentService {
       ? await this.findDocExtractedData(peerCorId)
       : null;
 
-    const soaAuditMeta: Record<string, any> = {
-      soaStudentId: extractedData.student_number,
-      soaStudentName: extractedData.student_name,
-      academicYear: ay,
-      semester: sem,
-    };
-    if (peerCorData) {
-      if (extractedData.academic_year) {
-        soaAuditMeta.soaAcademicYear = extractedData.academic_year;
-      }
-      if (extractedData.semester) {
-        soaAuditMeta.soaSemester = extractedData.semester;
-      }
-      if (peerCorData.student_number) {
-        soaAuditMeta.corStudentId = String(peerCorData.student_number);
-      }
-      if (peerCorData.student_name) {
-        soaAuditMeta.corStudentName = String(peerCorData.student_name);
-      }
-      if (peerCorData.academic_year) {
-        soaAuditMeta.corAcademicYear = String(peerCorData.academic_year);
-      }
-      if (peerCorData.semester) {
-        soaAuditMeta.corSemester = String(peerCorData.semester);
-      }
-    }
-
     const auditResult = await this.auditEngineService.runAudit(
       scholar.profile_id,
       subjectsToAudit,
-      soaAuditMeta,
+      this.buildCrossDocAuditMeta('soa', extractedData, peerCorData, ay, sem),
     );
 
     const carriedCorFields = carriedCorDraft
@@ -1237,15 +1210,11 @@ export class ScholarEnrollmentService {
         }
       : {};
 
-    const draft = await this.prisma.termEnrollment.upsert({
-      where: {
-        scholar_profile_id_academic_year_semester: {
-          scholar_profile_id: scholar.profile_id,
-          academic_year: ay,
-          semester: sem,
-        },
-      },
-      create: {
+    const draft = await this.upsertEnrollmentDraft({
+      scholarProfileId: scholar.profile_id,
+      ay,
+      sem,
+      createData: {
         scholar_profile_id: scholar.profile_id,
         academic_year: ay,
         semester: sem,
@@ -1261,7 +1230,7 @@ export class ScholarEnrollmentService {
         cross_doc_reconciliation: auditResult.cross_doc_reconciliation as any,
         ...carriedCorFields,
       },
-      update: {
+      updateData: {
         soa_document_id: doc.document_id,
         total_assessment: extractedData.total_assessment || 0,
         assessment_date: this.parseOptionalDate(extractedData.assessment_date),
@@ -1269,10 +1238,6 @@ export class ScholarEnrollmentService {
         billing_breakdown: billingBreakdown as any,
         cross_doc_reconciliation: auditResult.cross_doc_reconciliation as any,
         ...carriedCorFields,
-      },
-      include: {
-        cor_document: true,
-        soa_document: true,
       },
     });
 
@@ -1290,12 +1255,8 @@ export class ScholarEnrollmentService {
     userId: number,
     fileOrFiles: Express.Multer.File | Express.Multer.File[],
   ) {
-    const scholar = await this.getScholarProfile(userId);
-    const lock = await this.getAcademicStandingLock(scholar.profile_id);
-    if (lock.is_locked) {
-      throw new BadRequestException(lock.message);
-    }
-    const file = await this.prepareEnrollmentFile(
+    const { scholar, file } = await this.prepareUnlockedUpload(
+      userId,
       fileOrFiles,
       'consolidated_matriculation',
       'No consolidated file uploaded.',
@@ -1308,24 +1269,13 @@ export class ScholarEnrollmentService {
       mimeType: file.mimetype,
     });
 
-    const resolvedTerm = await this.getResolvedAcademicTerm();
-    const policyCheck = validateEnrollmentTermAgainstPolicy(
-      extractedData.academic_year,
-      extractedData.semester,
-      resolvedTerm,
-    );
-    if (!policyCheck.allowed) {
-      throw new BadRequestException(policyCheck.reason);
-    }
+    const { ay, sem } = await this.validateAndResolveUploadTerm(extractedData);
 
     const uploadRes = await this.cloudinaryService.uploadDocument(
       file,
       'viascholar/enrollment/consolidated',
     );
 
-    const ay =
-      extractedData.academic_year || resolvedTerm.effective_academic_year;
-    const sem = extractedData.semester || resolvedTerm.effective_semester;
     const yr = extractedData.year_level || scholar.current_year_level || 1;
 
     // Clean up old draft consolidated document if re-uploading
@@ -1338,42 +1288,19 @@ export class ScholarEnrollmentService {
       },
     });
     if (existingDraft?.cor_document_id) {
-      const oldDoc = await this.prisma.scholarDocument.findUnique({
-        where: { document_id: existingDraft.cor_document_id },
-      });
-      if (oldDoc && oldDoc.status !== 'VERIFIED') {
-        await this.prisma.scholarDocument
-          .delete({
-            where: { document_id: existingDraft.cor_document_id },
-          })
-          .catch(() => {});
-      }
+      await this.deleteUnverifiedDocument(existingDraft.cor_document_id);
     }
 
-    const doc = await this.prisma.scholarDocument.create({
-      data: {
-        scholar_profile_id: scholar.profile_id,
-        document_type: 'CONSOLIDATED_MATRICULATION',
-        label: `Consolidated COR/SOA - ${extractedData.academic_year || 'Current'} ${extractedData.semester || ''}`,
-        file_name: file.originalname,
-        file_url: uploadRes.secure_url,
-        file_size: `${(file.size / 1024).toFixed(1)} KB`,
-        file_type: file.mimetype.includes('pdf') ? 'pdf' : 'image',
-        status: 'PASSED_PRECHECK',
-        extracted_data: extractedData as any,
-      },
-    });
+    const doc = await this.createEnrollmentDocument(
+      scholar.profile_id,
+      file,
+      uploadRes.secure_url,
+      'CONSOLIDATED_MATRICULATION',
+      'Consolidated COR/SOA',
+      extractedData,
+    );
 
-    const billingBreakdown = {
-      tuition_fee: extractedData.tuition_fee,
-      lab_fees: extractedData.lab_fees,
-      misc_fees: extractedData.misc_fees,
-      other_fees: extractedData.other_fees,
-      previous_balance: extractedData.previous_balance,
-      discounts: extractedData.discounts,
-      net_balance_due:
-        extractedData.net_balance_due ?? extractedData.total_assessment,
-    };
+    const billingBreakdown = this.buildBillingBreakdown(extractedData);
 
     const auditResult = await this.auditEngineService.runAudit(
       scholar.profile_id,
@@ -1388,15 +1315,11 @@ export class ScholarEnrollmentService {
       },
     );
 
-    const draft = await this.prisma.termEnrollment.upsert({
-      where: {
-        scholar_profile_id_academic_year_semester: {
-          scholar_profile_id: scholar.profile_id,
-          academic_year: ay,
-          semester: sem,
-        },
-      },
-      create: {
+    const draft = await this.upsertEnrollmentDraft({
+      scholarProfileId: scholar.profile_id,
+      ay,
+      sem,
+      createData: {
         scholar_profile_id: scholar.profile_id,
         academic_year: ay,
         semester: sem,
@@ -1413,7 +1336,7 @@ export class ScholarEnrollmentService {
         billing_breakdown: billingBreakdown as any,
         cross_doc_reconciliation: auditResult.cross_doc_reconciliation as any,
       },
-      update: {
+      updateData: {
         is_consolidated: true,
         cor_document_id: doc.document_id,
         soa_document_id: doc.document_id,
@@ -1424,10 +1347,6 @@ export class ScholarEnrollmentService {
         enrolled_subjects: extractedData.subjects as any,
         billing_breakdown: billingBreakdown as any,
         cross_doc_reconciliation: auditResult.cross_doc_reconciliation as any,
-      },
-      include: {
-        cor_document: true,
-        soa_document: true,
       },
     });
 

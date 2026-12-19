@@ -25,11 +25,5 @@ import { CoordinatorEnrollmentService } from './services/coordinator-enrollment.
     EnrollmentAuditEngineService,
     CoordinatorEnrollmentService,
   ],
-  exports: [
-    ScholarEnrollmentService,
-    EnrollmentOcrService,
-    EnrollmentAuditEngineService,
-    CoordinatorEnrollmentService,
-  ],
 })
 export class TermEnrollmentModule {}

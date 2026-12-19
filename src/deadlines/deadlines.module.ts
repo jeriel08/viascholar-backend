@@ -9,6 +9,5 @@ import { DeadlinesService } from './deadlines.service.js';
   imports: [SettingsModule, ChatModule],
   controllers: [DeadlinesController],
   providers: [DeadlinesService, DeadlinesReminderScheduler],
-  exports: [DeadlinesService],
 })
 export class DeadlinesModule {}

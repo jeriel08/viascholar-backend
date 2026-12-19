@@ -7,6 +7,10 @@ import {
 } from '../dto/enrollment-response.dto.js';
 import { EnrolledSubjectItemDto } from '../dto/submit-enrollment.dto.js';
 import {
+  getBaseSubjectCode as getBaseSubjectCodeShared,
+  normalizeSubjectCode as normalizeSubjectCodeShared,
+} from '../../common/utils/subject-matching.util.js';
+import {
   academicYearsMatchForTerm,
   normalizeAcademicYear,
   normalizeSemester,
@@ -26,24 +30,11 @@ export class EnrollmentAuditEngineService {
   ) {}
 
   normalizeSubjectCode(code: string): string {
-    if (!code) return '';
-    return code
-      .trim()
-      .toUpperCase()
-      .replace(/[\s\-_.\/\\]+/g, '')
-      .replace(/(?<=[A-Z])III$/g, '3')
-      .replace(/(?<=[A-Z])II$/g, '2')
-      .replace(/(?<=[A-Z])I$/g, '1');
+    return normalizeSubjectCodeShared(code);
   }
 
   getBaseSubjectCode(code: string): string {
-    if (!code) return '';
-    let normalized = this.normalizeSubjectCode(code);
-    normalized = normalized
-      .replace(/(?:LAB|LEC)$/i, '')
-      .replace(/(?<=\d[A-Z]?)L$/i, '')
-      .replace(/(?<=\d)L$/i, '');
-    return normalized;
+    return getBaseSubjectCodeShared(code);
   }
 
   private isNonPrerequisiteToken(token: string): boolean {

@@ -1,8 +1,9 @@
-﻿import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { Test, TestingModule } from '@nestjs/testing';
 import { AnalyticsController } from './analytics.controller.js';
 import { AnalyticsService } from './analytics.service.js';
+import { AnalyticsAiService } from './analytics-ai.service.js';
 import { ROLES_KEY } from '../auth/decorators/roles.decorator.js';
 import { Role } from '../generated/prisma/enums.js';
 import { ExplainChartDto } from './dto/analytics.dto.js';
@@ -10,10 +11,13 @@ import { ExplainChartDto } from './dto/analytics.dto.js';
 describe('AnalyticsController', () => {
   let controller: AnalyticsController;
   let serviceMock: Record<string, ReturnType<typeof vi.fn>>;
+  let aiServiceMock: Record<string, ReturnType<typeof vi.fn>>;
 
   beforeEach(async () => {
     serviceMock = {
       getDescriptiveAnalytics: vi.fn(),
+    };
+    aiServiceMock = {
       explainChartWithAi: vi.fn(),
     };
 
@@ -23,6 +27,10 @@ describe('AnalyticsController', () => {
         {
           provide: AnalyticsService,
           useValue: serviceMock,
+        },
+        {
+          provide: AnalyticsAiService,
+          useValue: aiServiceMock,
         },
       ],
     }).compile();
@@ -70,11 +78,11 @@ describe('AnalyticsController', () => {
       metrics: {},
     } as ExplainChartDto;
     const expected = { summary: 'S' };
-    serviceMock.explainChartWithAi.mockResolvedValue(expected);
+    aiServiceMock.explainChartWithAi.mockResolvedValue(expected);
 
     const result: unknown = await controller.explainChart(dto);
 
-    expect(serviceMock.explainChartWithAi).toHaveBeenCalledWith(dto);
+    expect(aiServiceMock.explainChartWithAi).toHaveBeenCalledWith(dto);
     expect(result).toBe(expected);
   });
 

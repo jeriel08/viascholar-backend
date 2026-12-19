@@ -6,6 +6,7 @@ import { NotificationsService } from '../../notifications/notifications.service.
 import { EventsGateway } from '../../events/events.gateway.js';
 import { Role } from '../../generated/prisma/enums.js';
 import { evaluateProspectusGraduation } from '../../common/utils/graduation-readiness.util.js';
+import { normalizeSubjectCode as normalizeSubjectCodeShared } from '../../common/utils/subject-matching.util.js';
 import {
   Application,
   SchoolGradingSystem,
@@ -24,14 +25,7 @@ export class ProspectusTransitionService {
   ) {}
 
   private normalizeSubjectCode(code?: string | null): string {
-    if (!code) return '';
-    return code
-      .trim()
-      .toUpperCase()
-      .replace(/[\s\-_./\\]+/g, '')
-      .replace(/(?<=[A-Z])III$/g, '3')
-      .replace(/(?<=[A-Z])II$/g, '2')
-      .replace(/(?<=[A-Z])I$/g, '1');
+    return normalizeSubjectCodeShared(code);
   }
 
   private normalizeText(text?: string | null): string {

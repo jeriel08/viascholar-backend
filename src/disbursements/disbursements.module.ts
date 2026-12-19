@@ -23,10 +23,5 @@ import { ScholarDisbursementService } from './services/scholar-disbursement.serv
     CoordinatorDisbursementService,
     ScholarDisbursementService,
   ],
-  exports: [
-    GrantorDisbursementService,
-    CoordinatorDisbursementService,
-    ScholarDisbursementService,
-  ],
 })
 export class DisbursementsModule {}

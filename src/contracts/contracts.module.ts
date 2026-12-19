@@ -15,11 +15,5 @@ import { CloudinaryModule } from '../cloudinary/cloudinary.module.js';
     PdfStamperService,
     PdfCertificateService,
   ],
-  exports: [
-    ContractsService,
-    ContractSigningService,
-    PdfStamperService,
-    PdfCertificateService,
-  ],
 })
 export class ContractsModule {}
