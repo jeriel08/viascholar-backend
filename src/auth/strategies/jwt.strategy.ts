@@ -97,8 +97,13 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       }
     }
 
-    const { password_hash: unusedPasswordHash, ...result } = user;
+    const {
+      password_hash: unusedPasswordHash,
+      two_factor_secret: unusedTwoFactorSecret,
+      ...result
+    } = user;
     void unusedPasswordHash;
+    void unusedTwoFactorSecret;
     const profile =
       ((result.scholar_profile ?? result.employee ?? {}) as {
         first_name?: string;

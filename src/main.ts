@@ -2,11 +2,13 @@ import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module.js';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { ValidationPipe } from '@nestjs/common';
+import compression from 'compression';
 import type { NextFunction, Request, Response } from 'express';
 import { JwtExceptionFilter } from './auth/filters/jwt-exception.filter.js';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
+  app.use(compression());
 
   app.use(
     (
@@ -77,6 +79,7 @@ async function bootstrap() {
     SwaggerModule.setup('api', app, documentFactory);
   }
 
+  app.enableShutdownHooks();
   const server = await app.listen(process.env.PORT ?? 3000);
   if (server && typeof server.setTimeout === 'function') {
     server.setTimeout(300000); // 5 minutes for complex AI document processing

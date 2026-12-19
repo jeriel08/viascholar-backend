@@ -13,6 +13,7 @@ import { FileForensicsService } from './file-forensics.service.js';
 import { DocumentOcrService } from './document-ocr.service.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import { Role } from '../../generated/prisma/enums.js';
+import { SAFE_USER_SELECT } from '../../common/prisma-selects.js';
 
 @Injectable()
 export class DocumentsStorageService {
@@ -410,7 +411,7 @@ export class DocumentsStorageService {
       include: {
         scholar_profile: {
           include: {
-            user: true,
+            user: { select: SAFE_USER_SELECT },
             applications: true,
             school_grading_system: true,
           },
@@ -445,7 +446,7 @@ export class DocumentsStorageService {
       include: {
         scholar_profile: {
           include: {
-            user: true,
+            user: { select: SAFE_USER_SELECT },
             school_grading_system: true,
           },
         },

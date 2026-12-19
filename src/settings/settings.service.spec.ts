@@ -182,24 +182,6 @@ describe('SettingsService', () => {
     expect(service).toBeDefined();
   });
 
-  describe('onModuleInit', () => {
-    it('creates the default threshold when no settings exist', async () => {
-      prisma.systemSetting.findFirst.mockResolvedValue(null);
-
-      await service.onModuleInit();
-
-      expect(prisma.systemSetting.create).toHaveBeenCalledWith({
-        data: { grade_threshold: 90.0 },
-      });
-    });
-
-    it('leaves existing settings untouched', async () => {
-      await service.onModuleInit();
-
-      expect(prisma.systemSetting.create).not.toHaveBeenCalled();
-    });
-  });
-
   describe('getSettings', () => {
     it('caches the global settings lookup and honors refresh', async () => {
       const result = await service.getSettings(true);

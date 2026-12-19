@@ -9,7 +9,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
-import { google } from 'googleapis';
+import { OAuth2Client } from 'google-auth-library';
 import { RegisterScholarDto } from './dto/register-scholar.dto.js';
 import { CreateStaffDto } from './dto/create-staff.dto.js';
 import { LoginDto } from './dto/login.dto.js';
@@ -1013,7 +1013,7 @@ export class AuthService {
     } else {
       try {
         if (clientId) {
-          const oauth2Client = new google.auth.OAuth2(clientId);
+          const oauth2Client = new OAuth2Client(clientId);
           const ticket = await oauth2Client.verifyIdToken({
             idToken: dto.credential,
             audience: clientId,

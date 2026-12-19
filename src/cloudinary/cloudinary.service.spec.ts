@@ -1,3 +1,4 @@
+import { Readable } from 'node:stream';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -8,10 +9,6 @@ import {
 import { Test, TestingModule } from '@nestjs/testing';
 import { CloudinaryService } from './cloudinary.service.js';
 import { ConfigService } from '@nestjs/config';
-
-vi.mock('streamifier', () => ({
-  createReadStream: vi.fn(() => ({ pipe: vi.fn().mockReturnThis() })),
-}));
 
 vi.mock('cloudinary', () => ({
   v2: {
@@ -57,6 +54,9 @@ describe('CloudinaryService', () => {
     vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
     vi.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+    vi.spyOn(Readable, 'from').mockReturnValue({
+      pipe: vi.fn().mockReturnThis(),
+    } as never);
 
     recordedStreams = [];
     vi.mocked(
@@ -148,8 +148,7 @@ describe('CloudinaryService', () => {
     });
 
     it('rejects when streaming the file to cloudinary fails', async () => {
-      const { createReadStream } = await import('streamifier');
-      vi.mocked(createReadStream).mockImplementationOnce(() => {
+      vi.spyOn(Readable, 'from').mockImplementationOnce(() => {
         throw new Error('read stream exploded');
       });
 
@@ -247,8 +246,7 @@ describe('CloudinaryService', () => {
     });
 
     it('rejects when streaming the buffer to cloudinary fails', async () => {
-      const { createReadStream } = await import('streamifier');
-      vi.mocked(createReadStream).mockImplementationOnce(() => {
+      vi.spyOn(Readable, 'from').mockImplementationOnce(() => {
         throw new Error('read stream exploded');
       });
 

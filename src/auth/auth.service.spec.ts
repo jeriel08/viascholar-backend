@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as bcrypt from 'bcrypt';
-import { google } from 'googleapis';
+import { OAuth2Client } from 'google-auth-library';
 import {
   BadRequestException,
   ConflictException,
@@ -811,7 +811,7 @@ describe('AuthService', () => {
         key === 'GOOGLE_CLIENT_ID' ? 'test-client-id' : undefined,
       );
       const verifyIdToken = vi
-        .spyOn(google.auth.OAuth2.prototype, 'verifyIdToken')
+        .spyOn(OAuth2Client.prototype, 'verifyIdToken')
         .mockResolvedValue({
           getPayload: () => ({
             email: 'oauth.client@example.com',
@@ -858,7 +858,7 @@ describe('AuthService', () => {
       config.get.mockImplementation((key: string) =>
         key === 'GOOGLE_CLIENT_ID' ? 'test-client-id' : undefined,
       );
-      vi.spyOn(google.auth.OAuth2.prototype, 'verifyIdToken').mockResolvedValue(
+      vi.spyOn(OAuth2Client.prototype, 'verifyIdToken').mockResolvedValue(
         {
           getPayload: () => undefined,
         } as never,

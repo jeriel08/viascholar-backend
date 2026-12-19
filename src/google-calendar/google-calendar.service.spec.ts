@@ -29,32 +29,34 @@ const {
   mockConferenceRecordsList: vi.fn(),
 }));
 
-vi.mock('googleapis', () => ({
-  google: {
-    auth: {
-      OAuth2: class MockOAuth2 {
-        setCredentials = vi.fn();
-      },
-    },
-    calendar: () => ({
-      events: {
-        insert: mockInsert,
-        patch: mockPatch,
-        delete: mockDelete,
-      },
-    }),
-    meet: () => ({
-      spaces: {
-        create: mockMeetCreate,
-        get: mockMeetGet,
-        endActiveConference: mockMeetEndActiveConference,
-        patch: mockMeetPatch,
-      },
-      conferenceRecords: {
-        list: mockConferenceRecordsList,
-      },
-    }),
+vi.mock('google-auth-library', () => ({
+  OAuth2Client: class MockOAuth2Client {
+    setCredentials = vi.fn();
   },
+}));
+
+vi.mock('@googleapis/calendar', () => ({
+  calendar: () => ({
+    events: {
+      insert: mockInsert,
+      patch: mockPatch,
+      delete: mockDelete,
+    },
+  }),
+}));
+
+vi.mock('@googleapis/meet', () => ({
+  meet: () => ({
+    spaces: {
+      create: mockMeetCreate,
+      get: mockMeetGet,
+      endActiveConference: mockMeetEndActiveConference,
+      patch: mockMeetPatch,
+    },
+    conferenceRecords: {
+      list: mockConferenceRecordsList,
+    },
+  }),
 }));
 
 vi.mock('crypto', () => ({

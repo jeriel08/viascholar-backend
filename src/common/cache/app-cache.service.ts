@@ -4,12 +4,24 @@ import type { Cache } from 'cache-manager';
 
 import { requestCacheStorage } from './cache-context.js';
 
+const DEFAULT_TTL_MS = 60 * 1000;
+const MAX_TRACKED_KEYS_BEFORE_PRUNE = 1000;
+
 @Injectable()
 export class AppCacheService {
   private readonly logger = new Logger(AppCacheService.name);
-  private readonly keys = new Set<string>();
+  private readonly keys = new Map<string, number>();
+  private readonly inFlight = new Map<string, Promise<unknown>>();
 
   constructor(@Inject(CACHE_MANAGER) private readonly cache: Cache) {}
+
+  private pruneExpiredKeys(now = Date.now()): void {
+    for (const [key, expiresAt] of this.keys.entries()) {
+      if (expiresAt <= now) {
+        this.keys.delete(key);
+      }
+    }
+  }
 
   private markCacheStatus(status: 'HIT' | 'MISS') {
     const store = requestCacheStorage.getStore();
@@ -49,7 +61,11 @@ export class AppCacheService {
       } else {
         await this.cache.set(key, value);
       }
-      this.keys.add(key);
+      const effectiveTtl = ttlMs ?? DEFAULT_TTL_MS;
+      this.keys.set(key, Date.now() + effectiveTtl);
+      if (this.keys.size > MAX_TRACKED_KEYS_BEFORE_PRUNE) {
+        this.pruneExpiredKeys();
+      }
     } catch (err) {
       this.logger.warn(
         `Cache set error for key "${key}": ${(err as Error).message}`,
@@ -76,7 +92,8 @@ export class AppCacheService {
    */
   async delPattern(prefix: string): Promise<void> {
     try {
-      const matchingKeys = Array.from(this.keys).filter((k) =>
+      this.pruneExpiredKeys();
+      const matchingKeys = Array.from(this.keys.keys()).filter((k) =>
         k.startsWith(prefix),
       );
       await Promise.all(matchingKeys.map((k) => this.del(k)));
@@ -106,13 +123,31 @@ export class AppCacheService {
         this.markCacheStatus('HIT');
         return cached;
       }
+
+      const pending = this.inFlight.get(key) as Promise<T> | undefined;
+      if (pending) {
+        this.markCacheStatus('MISS');
+        return pending;
+      }
     }
+
     this.markCacheStatus('MISS');
-    const fresh = await factory();
-    if (fresh !== undefined && fresh !== null) {
-      await this.set(key, fresh, ttlMs);
+    const task = (async () => {
+      const fresh = await factory();
+      if (fresh !== undefined && fresh !== null) {
+        await this.set(key, fresh, ttlMs);
+      }
+      return fresh;
+    })();
+
+    this.inFlight.set(key, task);
+    try {
+      return await task;
+    } finally {
+      if (this.inFlight.get(key) === task) {
+        this.inFlight.delete(key);
+      }
     }
-    return fresh;
   }
 
   /**
@@ -122,6 +157,7 @@ export class AppCacheService {
     try {
       await this.cache.clear();
       this.keys.clear();
+      this.inFlight.clear();
       this.logger.debug('AppCache completely cleared');
     } catch (err) {
       this.logger.warn(`Cache reset error: ${(err as Error).message}`);

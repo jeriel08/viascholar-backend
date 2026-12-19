@@ -11,6 +11,7 @@ import { AuditService } from '../../audit/audit.service.js';
 import { MailService } from '../../mail/mail.service.js';
 import { EventsGateway } from '../../events/events.gateway.js';
 import { AppCacheService } from '../../common/cache/app-cache.service.js';
+import { SAFE_USER_SELECT } from '../../common/prisma-selects.js';
 import { SubmitAppealDto } from '../dto/submit-appeal.dto.js';
 import { ReviewAppealDto } from '../dto/review-appeal.dto.js';
 
@@ -98,7 +99,7 @@ export class AcademicAppealService {
       },
       include: {
         scholar_profile: {
-          include: { user: true, school_grading_system: true },
+          include: { user: { select: SAFE_USER_SELECT }, school_grading_system: true },
         },
         grade_items: true,
         document: true,
@@ -274,7 +275,7 @@ export class AcademicAppealService {
         status: isApproved ? 'APPROVED' : 'FLAGGED',
       },
       include: {
-        scholar_profile: { include: { user: true } },
+        scholar_profile: { include: { user: { select: SAFE_USER_SELECT } } },
         grade_items: true,
         appeal_reviewed_by: true,
       },

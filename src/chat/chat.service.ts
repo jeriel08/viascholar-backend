@@ -12,6 +12,7 @@ import { RequestGrantorDto } from './dto/request-grantor.dto.js';
 import { RespondRequestDto } from './dto/respond-request.dto.js';
 import { ChatMessagesService } from './services/chat-messages.service.js';
 import { ChatRequestsService } from './services/chat-requests.service.js';
+import { SAFE_USER_SELECT } from '../common/prisma-selects.js';
 
 @Injectable()
 export class ChatService {
@@ -71,10 +72,16 @@ export class ChatService {
       },
       include: {
         scholar: {
-          include: { scholar_profile: true },
+          select: {
+            ...SAFE_USER_SELECT,
+            scholar_profile: true,
+          },
         },
         coordinator: {
-          include: { employee: true },
+          select: {
+            ...SAFE_USER_SELECT,
+            employee: true,
+          },
         },
       },
     });
@@ -96,10 +103,16 @@ export class ChatService {
         },
         include: {
           scholar: {
-            include: { scholar_profile: true },
+            select: {
+              ...SAFE_USER_SELECT,
+              scholar_profile: true,
+            },
           },
           coordinator: {
-            include: { employee: true },
+            select: {
+              ...SAFE_USER_SELECT,
+              employee: true,
+            },
           },
         },
       });

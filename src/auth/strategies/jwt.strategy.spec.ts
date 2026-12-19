@@ -15,6 +15,7 @@ const makeScholarUser = (overrides: Record<string, unknown> = {}) => ({
   user_id: 1,
   email: 'scholar@example.com',
   password_hash: 'hashed-password',
+  two_factor_secret: 'totp-secret-value',
   role: Role.SCHOLAR,
   is_active: true,
   scholar_profile: {
@@ -38,6 +39,7 @@ const makeStaffUser = (overrides: Record<string, unknown> = {}) => ({
   user_id: 2,
   email: 'coordinator@example.com',
   password_hash: 'hashed-password',
+  two_factor_secret: 'totp-secret-value',
   role: Role.COORDINATOR,
   is_active: true,
   scholar_profile: null,
@@ -115,6 +117,7 @@ describe('JwtStrategy', () => {
       },
     });
     expect(result).not.toHaveProperty('password_hash');
+    expect(result).not.toHaveProperty('two_factor_secret');
     expect(result).toMatchObject({
       user_id: 1,
       email: 'scholar@example.com',
@@ -140,6 +143,7 @@ describe('JwtStrategy', () => {
     });
 
     expect(result).not.toHaveProperty('password_hash');
+    expect(result).not.toHaveProperty('two_factor_secret');
     expect(result).toMatchObject({
       user_id: 2,
       role: Role.COORDINATOR,

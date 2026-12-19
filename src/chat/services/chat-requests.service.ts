@@ -11,6 +11,7 @@ import { RequestGrantorDto } from '../dto/request-grantor.dto.js';
 import { RespondRequestDto } from '../dto/respond-request.dto.js';
 import { NotificationsService } from '../../notifications/notifications.service.js';
 import { AppCacheService } from '../../common/cache/app-cache.service.js';
+import { SAFE_USER_SELECT } from '../../common/prisma-selects.js';
 
 @Injectable()
 export class ChatRequestsService {
@@ -133,8 +134,18 @@ export class ChatRequestsService {
         },
       },
       include: {
-        scholar: { include: { scholar_profile: true } },
-        coordinator: { include: { employee: true } },
+        scholar: {
+          select: {
+            ...SAFE_USER_SELECT,
+            scholar_profile: true,
+          },
+        },
+        coordinator: {
+          select: {
+            ...SAFE_USER_SELECT,
+            employee: true,
+          },
+        },
       },
     });
 
@@ -150,8 +161,18 @@ export class ChatRequestsService {
           subject: dto.subject || 'Scholar Message Request',
         },
         include: {
-          scholar: { include: { scholar_profile: true } },
-          coordinator: { include: { employee: true } },
+          scholar: {
+            select: {
+              ...SAFE_USER_SELECT,
+              scholar_profile: true,
+            },
+          },
+          coordinator: {
+            select: {
+              ...SAFE_USER_SELECT,
+              employee: true,
+            },
+          },
         },
       });
     } else {
@@ -164,8 +185,18 @@ export class ChatRequestsService {
           subject: dto.subject || 'Scholar Message Request',
         },
         include: {
-          scholar: { include: { scholar_profile: true } },
-          coordinator: { include: { employee: true } },
+          scholar: {
+            select: {
+              ...SAFE_USER_SELECT,
+              scholar_profile: true,
+            },
+          },
+          coordinator: {
+            select: {
+              ...SAFE_USER_SELECT,
+              employee: true,
+            },
+          },
         },
       });
     }
@@ -203,8 +234,18 @@ export class ChatRequestsService {
     const conversation = await this.prisma.conversation.findUnique({
       where: { conversation_id: conversationId },
       include: {
-        scholar: { include: { scholar_profile: true } },
-        coordinator: { include: { employee: true } },
+        scholar: {
+          select: {
+            ...SAFE_USER_SELECT,
+            scholar_profile: true,
+          },
+        },
+        coordinator: {
+          select: {
+            ...SAFE_USER_SELECT,
+            employee: true,
+          },
+        },
       },
     });
 
@@ -231,8 +272,18 @@ export class ChatRequestsService {
       where: { conversation_id: conversationId },
       data: { status: newStatus },
       include: {
-        scholar: { include: { scholar_profile: true } },
-        coordinator: { include: { employee: true } },
+        scholar: {
+          select: {
+            ...SAFE_USER_SELECT,
+            scholar_profile: true,
+          },
+        },
+        coordinator: {
+          select: {
+            ...SAFE_USER_SELECT,
+            employee: true,
+          },
+        },
       },
     });
 

@@ -3,7 +3,6 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
-  OnModuleInit,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { AuditService } from '../audit/audit.service.js';
@@ -185,24 +184,13 @@ export function validateEnrollmentTermAgainstPolicy(
 }
 
 @Injectable()
-export class SettingsService implements OnModuleInit {
+export class SettingsService {
   constructor(
     private prisma: PrismaService,
     private auditService: AuditService,
     private eventsGateway: EventsGateway,
     private cacheService: AppCacheService,
   ) {}
-
-  // Automatically initialize default settings (90.00 threshold) on startup
-  async onModuleInit() {
-    const existing = await this.prisma.systemSetting.findFirst();
-    if (!existing) {
-      await this.prisma.systemSetting.create({
-        data: { grade_threshold: 90.0 },
-      });
-      console.log('⚡ Initialized default Global Grade Threshold to 90.00%');
-    }
-  }
 
   // 1. Get Global Settings
   async getSettings(forceRefresh = false) {

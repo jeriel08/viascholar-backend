@@ -4,7 +4,9 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { google } from 'googleapis';
+import { OAuth2Client } from 'google-auth-library';
+import { calendar } from '@googleapis/calendar';
+import { meet } from '@googleapis/meet';
 import { randomUUID } from 'crypto';
 
 @Injectable()
@@ -28,12 +30,12 @@ export class GoogleCalendarService {
     const refreshToken = this.configService.get<string>('GOOGLE_REFRESH_TOKEN');
 
     if (clientId && clientSecret && refreshToken) {
-      const oauth2Client = new google.auth.OAuth2(clientId, clientSecret);
+      const oauth2Client = new OAuth2Client(clientId, clientSecret);
       oauth2Client.setCredentials({ refresh_token: refreshToken });
-      this.calendar = google.calendar({ version: 'v3', auth: oauth2Client });
+      this.calendar = calendar({ version: 'v3', auth: oauth2Client });
       this.meet =
-        typeof (google as any).meet === 'function'
-          ? google.meet({ version: 'v2', auth: oauth2Client })
+        typeof meet === 'function'
+          ? meet({ version: 'v2', auth: oauth2Client })
           : null;
       this.isConfigured = true;
       this.logger.log('Google Calendar API service initialized with OAuth2.');

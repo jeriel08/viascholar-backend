@@ -18,6 +18,7 @@ import { CreateContractDto } from './dto/create-contract.dto.js';
 import { RequestContractChangesDto } from './dto/request-contract-changes.dto.js';
 import { EventsGateway } from '../events/events.gateway.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
+import { SAFE_USER_SELECT } from '../common/prisma-selects.js';
 
 export type { SignContractOptions };
 
@@ -350,8 +351,8 @@ export class ContractsService {
       where: status ? { status } : undefined,
       orderBy: { contract_id: 'desc' },
       include: {
-        scholar_profile: { include: { user: true } },
-        signed_by_user: true,
+        scholar_profile: { include: { user: { select: SAFE_USER_SELECT } } },
+        signed_by_user: { select: SAFE_USER_SELECT },
       },
     });
   }

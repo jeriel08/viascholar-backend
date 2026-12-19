@@ -8,7 +8,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { v2 as cloudinary, UploadApiResponse } from 'cloudinary';
-import * as streamifier from 'streamifier';
+import { Readable } from 'node:stream';
 
 @Injectable()
 export class CloudinaryService implements OnModuleInit {
@@ -73,7 +73,7 @@ export class CloudinaryService implements OnModuleInit {
             );
 
             try {
-              const stream = streamifier.createReadStream(file.buffer);
+              const stream = Readable.from(file.buffer);
               stream.pipe(uploadStream);
             } catch (err) {
               reject(err);
@@ -179,7 +179,7 @@ export class CloudinaryService implements OnModuleInit {
       );
 
       try {
-        const stream = streamifier.createReadStream(buffer);
+        const stream = Readable.from(buffer);
         stream.pipe(uploadStream);
       } catch (err) {
         reject(err);
