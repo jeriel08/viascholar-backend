@@ -14,6 +14,7 @@ export interface SidebarBadgesResult {
   schools: number | null;
   programs: number | null;
   graduationConfirmations?: number | null;
+  scholarSubBadges?: Record<string, number>;
 }
 
 @Injectable()
@@ -78,7 +79,7 @@ export class SidebarBadgesService {
 
     return this.cacheService.wrap(
       cacheKey,
-      async () => {
+      async (): Promise<SidebarBadgesResult> => {
         const now = new Date();
 
         if (isStaff) {
@@ -118,12 +119,19 @@ export class SidebarBadgesService {
           if (role === 'GRANTOR') {
             const [
               [schools, programs, applicants, meetings],
+              pendingBaselines,
               pendingEnrollments,
               pendingDisbursements,
               pendingAppeals,
+              pendingShiftRequests,
               pendingGraduationConfirmations,
             ] = await Promise.all([
               Promise.all(commonStaffQueries),
+              this.prisma.scholarProfile.count({
+                where: {
+                  academic_baseline_status: 'PENDING_COORDINATOR_REVIEW',
+                },
+              }),
               this.prisma.termEnrollment.count({
                 where: {
                   status: 'APPROVED',
@@ -139,6 +147,9 @@ export class SidebarBadgesService {
               this.prisma.gradeReport.count({
                 where: { appeal_status: 'PENDING_GRANTOR' },
               }),
+              this.prisma.academicChangeRequest.count({
+                where: { status: 'PENDING_GRANTOR' },
+              }),
               this.countPendingGraduationConfirmations(),
             ]);
 
@@ -148,11 +159,19 @@ export class SidebarBadgesService {
               scholars:
                 pendingEnrollments +
                 pendingAppeals +
+                pendingShiftRequests +
                 pendingGraduationConfirmations,
               disbursements: pendingDisbursements,
               schools,
               programs,
               graduationConfirmations: pendingGraduationConfirmations,
+              scholarSubBadges: {
+                'active-scholars': pendingGraduationConfirmations,
+                'baseline-audits': pendingBaselines,
+                'enrollment-audits': pendingEnrollments,
+                'academic-appeals': pendingAppeals,
+                'shift-requests': pendingShiftRequests,
+              },
             };
           }
 
@@ -163,6 +182,7 @@ export class SidebarBadgesService {
               pendingEnrollments,
               pendingDisbursements,
               gradeDocs,
+              pendingShiftRequests,
               pendingGraduationConfirmations,
             ] = await Promise.all([
               Promise.all(commonStaffQueries),
@@ -188,6 +208,9 @@ export class SidebarBadgesService {
                 },
                 select: { document_type: true, label: true },
               }),
+              this.prisma.academicChangeRequest.count({
+                where: { status: 'PENDING_GRANTOR' },
+              }),
               this.countPendingGraduationConfirmations(),
             ]);
 
@@ -206,6 +229,13 @@ export class SidebarBadgesService {
               schools,
               programs,
               graduationConfirmations: pendingGraduationConfirmations,
+              scholarSubBadges: {
+                'active-scholars': pendingGraduationConfirmations,
+                'baseline-audits': pendingBaselines,
+                'enrollment-audits': pendingEnrollments,
+                'grade-audits': pendingGradeAudits,
+                'shift-requests': pendingShiftRequests,
+              },
             };
           }
 
@@ -216,6 +246,7 @@ export class SidebarBadgesService {
             pendingDisbursements,
             gradeDocs,
             pendingAppeals,
+            pendingShiftRequests,
             pendingGraduationConfirmations,
           ] = await Promise.all([
             Promise.all(commonStaffQueries),
@@ -253,6 +284,9 @@ export class SidebarBadgesService {
             this.prisma.gradeReport.count({
               where: { appeal_status: 'PENDING_GRANTOR' },
             }),
+            this.prisma.academicChangeRequest.count({
+              where: { status: 'PENDING_GRANTOR' },
+            }),
             this.countPendingGraduationConfirmations(),
           ]);
 
@@ -266,11 +300,20 @@ export class SidebarBadgesService {
               pendingEnrollments +
               pendingGradeAudits +
               pendingAppeals +
+              pendingShiftRequests +
               pendingGraduationConfirmations,
             disbursements: pendingDisbursements,
             schools,
             programs,
             graduationConfirmations: pendingGraduationConfirmations,
+            scholarSubBadges: {
+              'active-scholars': pendingGraduationConfirmations,
+              'baseline-audits': pendingBaselines,
+              'enrollment-audits': pendingEnrollments,
+              'grade-audits': pendingGradeAudits,
+              'academic-appeals': pendingAppeals,
+              'shift-requests': pendingShiftRequests,
+            },
           };
         }
 
