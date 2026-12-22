@@ -1,3 +1,5 @@
+import { PAGE_CLASSIFICATION_SCHEMA_FIELDS } from '../utils/multipage-validation.util.js';
+
 export const ENROLLMENT_COR_DATA_SCHEMA = {
   type: 'object',
   properties: {
@@ -7,11 +9,14 @@ export const ENROLLMENT_COR_DATA_SCHEMA = {
         'CERTIFICATE_OF_REGISTRATION',
         'STATEMENT_OF_ACCOUNT',
         'CONSOLIDATED_ENROLLMENT',
+        'PROSPECTUS',
+        'GRADE_REPORT',
         'OTHER',
       ],
       description:
-        "Document classification. 'CERTIFICATE_OF_REGISTRATION' for Certificate of Registration / Matriculation / Class Schedule / Study Load listing courses; 'STATEMENT_OF_ACCOUNT' for tuition billing, student ledgers, fee assessments; 'CONSOLIDATED_ENROLLMENT' if the form has BOTH class schedule and tuition assessment; 'OTHER' for unrelated documents.",
+        "Document classification. 'CERTIFICATE_OF_REGISTRATION' for Certificate of Registration / Matriculation / Class Schedule / Study Load listing courses; 'STATEMENT_OF_ACCOUNT' for tuition billing, student ledgers, fee assessments; 'CONSOLIDATED_ENROLLMENT' if the form has BOTH class schedule and tuition assessment; 'PROSPECTUS' for a curriculum prospectus/checklist; 'GRADE_REPORT' for Form 138 / TOR / CCG grade sheets; 'OTHER' for unrelated documents.",
     },
+    ...PAGE_CLASSIFICATION_SCHEMA_FIELDS,
     is_class_schedule: {
       type: 'boolean',
       description:
@@ -111,11 +116,14 @@ export const ENROLLMENT_SOA_DATA_SCHEMA = {
         'CERTIFICATE_OF_REGISTRATION',
         'STATEMENT_OF_ACCOUNT',
         'CONSOLIDATED_ENROLLMENT',
+        'PROSPECTUS',
+        'GRADE_REPORT',
         'OTHER',
       ],
       description:
-        "Document classification. 'STATEMENT_OF_ACCOUNT' for tuition billing, student ledgers, fee assessments; 'CERTIFICATE_OF_REGISTRATION' for Certificate of Registration / Class Schedule; 'CONSOLIDATED_ENROLLMENT' if the form has BOTH class schedule and tuition assessment; 'OTHER' for unrelated documents.",
+        "Document classification. 'STATEMENT_OF_ACCOUNT' for tuition billing, student ledgers, fee assessments; 'CERTIFICATE_OF_REGISTRATION' for Certificate of Registration / Class Schedule; 'CONSOLIDATED_ENROLLMENT' if the form has BOTH class schedule and tuition assessment; 'PROSPECTUS' for a curriculum prospectus/checklist; 'GRADE_REPORT' for Form 138 / TOR / CCG grade sheets; 'OTHER' for unrelated documents.",
     },
+    ...PAGE_CLASSIFICATION_SCHEMA_FIELDS,
     is_class_schedule: {
       type: 'boolean',
       description:
@@ -205,11 +213,14 @@ export const CONSOLIDATED_ENROLLMENT_DATA_SCHEMA = {
         'CERTIFICATE_OF_REGISTRATION',
         'STATEMENT_OF_ACCOUNT',
         'CONSOLIDATED_ENROLLMENT',
+        'PROSPECTUS',
+        'GRADE_REPORT',
         'OTHER',
       ],
       description:
-        "Document classification. Should be 'CONSOLIDATED_ENROLLMENT' if both class schedule and tuition assessment are present on this document.",
+        "Document classification. Should be 'CONSOLIDATED_ENROLLMENT' if both class schedule and tuition assessment are present on this document. Use 'PROSPECTUS' or 'GRADE_REPORT' if a wrong document was uploaded.",
     },
+    ...PAGE_CLASSIFICATION_SCHEMA_FIELDS,
     is_class_schedule: { type: 'boolean' },
     is_assessment_form: { type: 'boolean' },
     student_name: { type: 'string' },

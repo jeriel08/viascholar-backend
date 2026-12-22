@@ -1,7 +1,11 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { LlamaExtractService } from '../documents/extractors/llama-extract.service.js';
 import { InputDocumentFile } from '../documents/extractors/document-extractor.interface.js';
 import { normalizeSubjectCode as normalizeSubjectCodeShared } from '../common/utils/subject-matching.util.js';
+import {
+  formatDetectedPageType,
+  validateExtractedPages,
+} from '../documents/utils/multipage-validation.util.js';
 
 export interface NormalizedProspectusSubject {
   subject_code: string;
@@ -91,6 +95,25 @@ export class ProspectusOcrService {
       'Dispatching uploaded files to LlamaExtract for Prospectus parsing...',
     );
     const rawData = await this.llamaExtractService.extractProspectusData(input);
+
+    const detectedType = (rawData.detected_document_type || '')
+      .trim()
+      .toUpperCase();
+    if (detectedType && detectedType !== 'PROSPECTUS') {
+      throw new BadRequestException(
+        `Invalid document type: The uploaded document appears to be ${formatDetectedPageType(detectedType)} instead of a Curriculum Prospectus. Please upload your official curriculum prospectus or program checklist.`,
+      );
+    }
+
+    const pageValidation = validateExtractedPages({
+      expectedFlow: 'PROSPECTUS',
+      pageClassifications: rawData.page_classifications,
+      hasMixedOrUnrelatedPages: rawData.has_mixed_or_unrelated_pages,
+      enforceSingleTerm: false,
+    });
+    if (!pageValidation.valid) {
+      throw new BadRequestException(pageValidation.reason);
+    }
 
     const normalizedSubjects: NormalizedProspectusSubject[] = [];
     const seenIndexByKey = new Map<string, number>();

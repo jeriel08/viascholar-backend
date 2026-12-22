@@ -25,6 +25,13 @@ import {
   PROSPECTUS_DATA_SCHEMA,
 } from './academic-extract.schemas.js';
 import { appendDocumentToPdf } from '../utils/pdf-merge.util.js';
+import type { PageClassification } from '../utils/multipage-validation.util.js';
+
+const MULTIPAGE_AUDIT_PROMPT = `
+MULTI-PAGE INTEGRITY & PER-PAGE AUDIT (REQUIRED FOR EVERY UPLOAD):
+- Inspect EVERY page individually in order (starting at page_number = 1) and populate 'page_classifications' with one entry per page: page_number, detected_document_type, student_name (if printed on that page), academic_year (if printed), semester (if printed), belongs_to_primary_document, and a short summary.
+- If ANY page is a different document type (e.g., a college curriculum prospectus appended to a Form 138/Form 9, a Form 9 appended to a prospectus, a billing statement mixed with a class schedule, an ID card, a receipt, a blank/unreadable page, or another student's document), set 'belongs_to_primary_document' to false on that page and 'has_mixed_or_unrelated_pages' to true.
+- Legitimate continuation pages (e.g., Page 2 of a 2-page Form 9, Pages 2-4 of a TOR or Prospectus) or back-of-TOR grading legends MUST have 'belongs_to_primary_document' set to true (use the primary type, 'CONTINUATION', or 'GRADING_LEGEND').`;
 
 @Injectable()
 export class LlamaExtractService {
@@ -297,6 +304,7 @@ STRICT EXTRACTION INSTRUCTIONS:
      * "Certified Copy of Grades", "Certificate of Grades", "COG", "CCG", "Grade Slip", "Report of Rating", "Semester Grades", "Semestral Grade Report" -> "CERTIFICATE_OF_GRADES"
      * "Statement of Account", "Assessment Form", "Tuition Assessment", "Student Ledger", "Billing" -> "STATEMENT_OF_ACCOUNT"
      * "Certificate of Registration", "Certificate of Matriculation", "COR", "COM", "Registration Form", "Class Schedule" -> "CERTIFICATE_OF_REGISTRATION"
+     * "Prospectus", "Curriculum Checklist", "Program Evaluation", "Course Checklist", "Study Plan" -> "PROSPECTUS"
      * Other documents -> "OTHER"
 2. Senior High / Junior High (Form 138 / Form 9 / SF9):
    - Check header metadata fields for Grade, Section, Track, and Strand:
@@ -350,7 +358,7 @@ STRICT EXTRACTION INSTRUCTIONS:
    - Return false if the document has NO signature, NO stamp, and NO seal (e.g. an uncertified portal screenshot, self-service web printout without signature, or draft).
 6. Format:
    - Ensure numeric values for grades, units, and averages are numbers (e.g. 1.75, 88.5, 90.0), not stringified numbers.
-   - If a field is not found or not applicable, set it to null.`;
+   - If a field is not found or not applicable, set it to null.${MULTIPAGE_AUDIT_PROMPT}`;
 
     const rawData = await this.executeExtraction<ExtractedResult>(
       input,
@@ -485,6 +493,10 @@ STRICT EXTRACTION INSTRUCTIONS:
 
     return {
       detected_document_type: rawData.detected_document_type,
+      has_mixed_or_unrelated_pages: rawData.has_mixed_or_unrelated_pages,
+      page_classifications: Array.isArray(rawData.page_classifications)
+        ? rawData.page_classifications
+        : undefined,
       student_name: rawData.student_name,
       school_name: rawData.school_name,
       course_name: rawData.course_name,
@@ -507,6 +519,9 @@ STRICT EXTRACTION INSTRUCTIONS:
   async extractProspectusData(
     input: InputDocumentFile | InputDocumentFile[],
   ): Promise<{
+    detected_document_type?: string;
+    has_mixed_or_unrelated_pages?: boolean;
+    page_classifications?: PageClassification[];
     course_name?: string;
     course_code?: string;
     curriculum_year?: string;
@@ -526,15 +541,16 @@ STRICT EXTRACTION INSTRUCTIONS:
     const systemPrompt = `You are an expert academic curriculum OCR and structured extraction AI specializing in Philippine college and university curriculum evaluation sheets, program checklists, and prospectuses.
 
 CRITICAL INSTRUCTIONS:
-1. Extract all curriculum subjects organized by Year Level (1, 2, 3, 4) and Semester ("1st Semester", "2nd Semester", "Summer").
-2. Pay special attention to section headers indicating Year & Semester (e.g. "1st Year / 1st Sem", "1st Year 2nd Sem", "2nd Year / 1st Sem", "3rd Year", "4th Year"). Every subject MUST be assigned its exact year_level (1, 2, 3, 4) and semester ("1st Semester", "2nd Semester", etc.).
-3. For Student Portal Evaluation screenshots or Academic Program Evaluations:
+1. Classify the primary document accurately in 'detected_document_type' ('PROSPECTUS' for a valid curriculum prospectus / program checklist / study plan; otherwise 'FORM_138', 'TRANSCRIPT_OF_RECORDS', 'CERTIFICATE_OF_GRADES', 'STATEMENT_OF_ACCOUNT', 'CERTIFICATE_OF_REGISTRATION', 'RECEIPT', or 'OTHER').
+2. Extract all curriculum subjects organized by Year Level (1, 2, 3, 4) and Semester ("1st Semester", "2nd Semester", "Summer").
+3. Pay special attention to section headers indicating Year & Semester (e.g. "1st Year / 1st Sem", "1st Year 2nd Sem", "2nd Year / 1st Sem", "3rd Year", "4th Year"). Every subject MUST be assigned its exact year_level (1, 2, 3, 4) and semester ("1st Semester", "2nd Semester", etc.).
+4. For Student Portal Evaluation screenshots or Academic Program Evaluations:
    - Rows often display the grade mark before or after the subject code (e.g. "4.0 CCE 102 3.0 Computer Programming 1", "4.0 PAHF 1 2.0 MOVEMENT COMPETENCY TRAINING", "3.5 IT 101 3.0 Introduction to Computing", or "PSD NSTP 1 3.0 CWTS").
    - If a grade is present on the row, extract it into the 'grade' field (e.g., "4.0", "3.5", "PSD", "2.0").
    - Set 'status' to "PASSED" or "CREDITED" if a passing grade is present, "FAILED" if failing, or "UNTAKEN" if blank/no grade.
    - Set 'credited_term' to the term label (e.g. "1st Year - 1st Sem") if applicable.
-4. Extract credit units as numbers (e.g. 3.0, 2.0, 1.0).
-5. Output clean subject codes (e.g., "CCE 102", "PAHF 1", "IT 101").`;
+5. Extract credit units as numbers (e.g. 3.0, 2.0, 1.0).
+6. Output clean subject codes (e.g., "CCE 102", "PAHF 1", "IT 101").${MULTIPAGE_AUDIT_PROMPT}`;
 
     const rawData = await this.executeExtraction<any>(
       input,
@@ -543,6 +559,11 @@ CRITICAL INSTRUCTIONS:
     );
 
     return {
+      detected_document_type: rawData.detected_document_type,
+      has_mixed_or_unrelated_pages: rawData.has_mixed_or_unrelated_pages,
+      page_classifications: Array.isArray(rawData.page_classifications)
+        ? rawData.page_classifications
+        : undefined,
       course_name: rawData.course_name,
       course_code: rawData.course_code,
       curriculum_year: rawData.curriculum_year,
@@ -575,7 +596,7 @@ CRITICAL DOCUMENT TYPE CLASSIFICATION:
    - Check the term header (e.g., 'Summer 2024', 'Second Semester 2023-24', 'First Semester 2024-25', 'Summer 2026').
    - When the term is 'Summer 2024' (or any single-year Summer/Midyear term), extract academic_year as '2024' and semester as 'Summer'.
    - When the term has a 2-digit ending year (e.g. '2023-24' or '2024-25'), expand academic_year to '2023-2024' or '2024-2025'.
-   - NEVER invent '2026-2027' when another year is printed on the document.`;
+   - NEVER invent '2026-2027' when another year is printed on the document.${MULTIPAGE_AUDIT_PROMPT}`;
 
     const rawData = await this.executeExtraction<any>(
       input,
@@ -605,7 +626,7 @@ CRITICAL DOCUMENT TYPE CLASSIFICATION:
    - Check the term header (e.g., 'Summer 2024', 'Second Semester 2023-24', 'First Semester 2024-25', 'Summer 2026').
    - When the term is 'Summer 2024' (or any single-year Summer/Midyear term), extract academic_year as '2024' and semester as 'Summer'.
    - When the term has a 2-digit ending year (e.g. '2023-24' or '2024-25'), expand academic_year to '2023-2024' or '2024-2025'.
-   - NEVER invent '2026-2027' when another year is printed on the document.`;
+   - NEVER invent '2026-2027' when another year is printed on the document.${MULTIPAGE_AUDIT_PROMPT}`;
 
     const rawData = await this.executeExtraction<any>(
       input,
@@ -621,7 +642,7 @@ CRITICAL DOCUMENT TYPE CLASSIFICATION:
     const systemPrompt = `You are an expert academic and financial document OCR AI specializing in consolidated Philippine university enrollment & assessment forms (e.g. UM Certificate of Matriculation, HCDC Registration/Assessment Form).
 Extract the student identification, semester, enrolled subjects table, and financial tuition assessment breakdown. Set detected_document_type to 'CONSOLIDATED_ENROLLMENT'.
 In tables with [Code | Title | Description], 'Code' is the 4-5 digit numeric section/offering code (put in 'section'), 'Title' is the alphanumeric Course/Subject Code (put in 'subject_code', e.g., 'GE 5'), and 'Description' is the descriptive title (put in 'descriptive_title').
-For 'Summer 2024' (or single-year Summer terms), extract academic_year as '2024' and semester as 'Summer'. For '2023-24', expand academic_year to '2023-2024'.`;
+For 'Summer 2024' (or single-year Summer terms), extract academic_year as '2024' and semester as 'Summer'. For '2023-24', expand academic_year to '2023-2024'.${MULTIPAGE_AUDIT_PROMPT}`;
 
     const rawData = await this.executeExtraction<any>(
       input,

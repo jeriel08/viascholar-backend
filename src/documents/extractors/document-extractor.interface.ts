@@ -1,3 +1,5 @@
+import type { PageClassification } from '../utils/multipage-validation.util.js';
+
 export interface ExtractedGradeItem {
   subject_code?: string;
   subject_name?: string;
@@ -23,9 +25,13 @@ export interface ExtractedResult {
     | 'FORM_138'
     | 'TRANSCRIPT_OF_RECORDS'
     | 'CERTIFICATE_OF_GRADES'
+    | 'PROSPECTUS'
     | 'STATEMENT_OF_ACCOUNT'
+    | 'CERTIFICATE_OF_REGISTRATION'
     | 'OTHER'
     | string;
+  has_mixed_or_unrelated_pages?: boolean;
+  page_classifications?: PageClassification[];
   student_name?: string;
   school_name?: string;
   course_name?: string;

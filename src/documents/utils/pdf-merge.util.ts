@@ -42,9 +42,31 @@ export async function appendDocumentToPdf(
 
   if (options.strict) {
     if (mime.includes('pdf')) {
-      const sourceDoc = await PDFDocument.load(input.buffer, {
-        ignoreEncryption: true,
-      });
+      let sourceDoc: PDFDocument;
+      try {
+        sourceDoc = await PDFDocument.load(input.buffer);
+      } catch (err: any) {
+        const msg = String(err?.message || '').toLowerCase();
+        if (msg.includes('encrypt') || msg.includes('password')) {
+          throw new BadRequestException(
+            `File "${input.fileName || 'uploaded PDF'}" is password-protected or encrypted. Please unlock or print it to a new PDF before uploading.`,
+          );
+        }
+        throw err;
+      }
+
+      if (sourceDoc.isEncrypted) {
+        throw new BadRequestException(
+          `File "${input.fileName || 'uploaded PDF'}" is password-protected or encrypted. Please unlock or print it to a new PDF before uploading.`,
+        );
+      }
+
+      if (sourceDoc.getPageCount() === 0) {
+        throw new BadRequestException(
+          `File "${input.fileName || 'uploaded PDF'}" contains no readable pages.`,
+        );
+      }
+
       const copiedPages = await mergedPdf.copyPages(
         sourceDoc,
         sourceDoc.getPageIndices(),
@@ -61,6 +83,12 @@ export async function appendDocumentToPdf(
     if (mime.includes('png')) {
       drawEmbeddedImage(mergedPdf, await mergedPdf.embedPng(input.buffer));
       return;
+    }
+
+    if (mime.includes('webp')) {
+      throw new BadRequestException(
+        'WEBP images cannot be merged directly on the server. Please convert to JPG/PNG or re-select the image in the uploader.',
+      );
     }
 
     throw new BadRequestException(

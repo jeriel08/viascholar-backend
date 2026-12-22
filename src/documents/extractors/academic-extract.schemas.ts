@@ -1,3 +1,5 @@
+import { PAGE_CLASSIFICATION_SCHEMA_FIELDS } from '../utils/multipage-validation.util.js';
+
 export const DOCUMENT_DATA_SCHEMA = {
   type: 'object',
   properties: {
@@ -7,13 +9,15 @@ export const DOCUMENT_DATA_SCHEMA = {
         'FORM_138',
         'TRANSCRIPT_OF_RECORDS',
         'CERTIFICATE_OF_GRADES',
+        'PROSPECTUS',
         'STATEMENT_OF_ACCOUNT',
         'CERTIFICATE_OF_REGISTRATION',
         'OTHER',
       ],
       description:
-        "Classification of the document. 'FORM_138' for DepEd Form 138 / SF9-SHS / SF9-JHS / Form 9 / Form 137 / Progress Report Card; 'TRANSCRIPT_OF_RECORDS' for College Official Transcript of Records (TOR); 'CERTIFICATE_OF_GRADES' for Certified Copy of Grades (COG) / CCG / Grade Slip; 'STATEMENT_OF_ACCOUNT' for billing statements / tuition assessments; 'CERTIFICATE_OF_REGISTRATION' for Certificate of Registration (COR) / Certificate of Matriculation (COM) / Class Schedule; 'OTHER' for unrelated or other documents.",
+        "Classification of the document. 'FORM_138' for DepEd Form 138 / SF9-SHS / SF9-JHS / Form 9 / Form 137 / Progress Report Card; 'TRANSCRIPT_OF_RECORDS' for College Official Transcript of Records (TOR); 'CERTIFICATE_OF_GRADES' for Certified Copy of Grades (COG) / CCG / Grade Slip; 'PROSPECTUS' for College Curriculum Prospectus / Program Checklist / Study Plan; 'STATEMENT_OF_ACCOUNT' for billing statements / tuition assessments; 'CERTIFICATE_OF_REGISTRATION' for Certificate of Registration (COR) / Certificate of Matriculation (COM) / Class Schedule; 'OTHER' for unrelated or other documents.",
     },
+    ...PAGE_CLASSIFICATION_SCHEMA_FIELDS,
     student_name: {
       type: 'string',
       description:
@@ -175,6 +179,22 @@ export const DOCUMENT_DATA_SCHEMA = {
 export const PROSPECTUS_DATA_SCHEMA = {
   type: 'object',
   properties: {
+    detected_document_type: {
+      type: 'string',
+      enum: [
+        'PROSPECTUS',
+        'FORM_138',
+        'TRANSCRIPT_OF_RECORDS',
+        'CERTIFICATE_OF_GRADES',
+        'STATEMENT_OF_ACCOUNT',
+        'CERTIFICATE_OF_REGISTRATION',
+        'RECEIPT',
+        'OTHER',
+      ],
+      description:
+        "Classification of the primary document. 'PROSPECTUS' for a college curriculum prospectus, program checklist, evaluation sheet, or multi-year study plan. Classify accurately if a wrong document (e.g. Form 138, TOR, CCG, COR, SOA, Receipt) was uploaded.",
+    },
+    ...PAGE_CLASSIFICATION_SCHEMA_FIELDS,
     course_name: {
       type: 'string',
       description:

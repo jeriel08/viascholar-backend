@@ -1,6 +1,11 @@
+import { createHash } from 'node:crypto';
 import { Injectable, BadRequestException, Logger } from '@nestjs/common';
 import { PDFDocument } from 'pdf-lib';
 import { appendDocumentToPdf } from '../utils/pdf-merge.util.js';
+import {
+  getMaxPageCountForDocumentType,
+  MAX_FILES_PER_UPLOAD,
+} from '../utils/multipage-validation.util.js';
 
 export interface ProcessedDocumentFile {
   buffer: Buffer;
@@ -31,6 +36,51 @@ export class PdfMergerService {
     return name.replace(/[^a-zA-Z0-9_-]/g, '_').toLowerCase();
   }
 
+  private async validateSinglePdf(
+    file: Express.Multer.File,
+    documentType: string,
+    maxPages: number,
+  ): Promise<void> {
+    if (!file.buffer || file.buffer.length === 0) {
+      throw new BadRequestException(
+        `File "${file.originalname}" is empty. Please upload a valid PDF.`,
+      );
+    }
+
+    let doc: PDFDocument;
+    try {
+      doc = await PDFDocument.load(file.buffer);
+    } catch (err: any) {
+      const msg = String(err?.message || '').toLowerCase();
+      if (msg.includes('encrypt') || msg.includes('password')) {
+        throw new BadRequestException(
+          `File "${file.originalname}" is password-protected or encrypted. Please unlock or print it to a new PDF before uploading.`,
+        );
+      }
+      throw new BadRequestException(
+        `File "${file.originalname}" is not a valid or readable PDF.`,
+      );
+    }
+
+    if (doc.isEncrypted) {
+      throw new BadRequestException(
+        `File "${file.originalname}" is password-protected or encrypted. Please unlock or print it to a new PDF before uploading.`,
+      );
+    }
+
+    const pageCount = doc.getPageCount();
+    if (pageCount === 0) {
+      throw new BadRequestException(
+        `File "${file.originalname}" contains no readable pages.`,
+      );
+    }
+    if (pageCount > maxPages) {
+      throw new BadRequestException(
+        `This PDF has ${pageCount} pages, which exceeds the maximum of ${maxPages} pages allowed for ${documentType}. Please upload only the relevant pages.`,
+      );
+    }
+  }
+
   /**
    * Merges multiple files (images and/or PDFs) into a single unified multi-page PDF.
    */
@@ -42,9 +92,20 @@ export class PdfMergerService {
       throw new BadRequestException('At least one file must be provided.');
     }
 
+    if (files.length > MAX_FILES_PER_UPLOAD) {
+      throw new BadRequestException(
+        `You can upload up to ${MAX_FILES_PER_UPLOAD} files per document.`,
+      );
+    }
+
+    const maxPages = getMaxPageCountForDocumentType(documentType);
+
     if (files.length === 1) {
       const single = files[0];
-      const isPdf = single.mimetype.includes('pdf');
+      const isPdf = (single.mimetype || '').toLowerCase().includes('pdf');
+      if (isPdf) {
+        await this.validateSinglePdf(single, documentType, maxPages);
+      }
       return {
         buffer: single.buffer,
         fileName: single.originalname,
@@ -60,16 +121,25 @@ export class PdfMergerService {
 
     try {
       const mergedPdf = await PDFDocument.create();
+      const seenHashes = new Map<string, number>();
 
       for (let index = 0; index < files.length; index++) {
         const file = files[index];
-        const mime = (file.mimetype || '').toLowerCase();
         const buffer = file.buffer;
 
         if (!buffer || buffer.length === 0) {
           this.logger.warn(`Skipping empty buffer for file index ${index}`);
           continue;
         }
+
+        const hash = createHash('sha256').update(buffer).digest('hex');
+        const duplicateOf = seenHashes.get(hash);
+        if (duplicateOf !== undefined) {
+          throw new BadRequestException(
+            `Duplicate file detected: "${file.originalname}" is identical to Page ${duplicateOf + 1}. Please remove duplicate pages before uploading.`,
+          );
+        }
+        seenHashes.set(hash, index);
 
         await appendDocumentToPdf(
           mergedPdf,
@@ -78,9 +148,15 @@ export class PdfMergerService {
         );
       }
 
-      if (mergedPdf.getPageCount() === 0) {
+      const pageCount = mergedPdf.getPageCount();
+      if (pageCount === 0) {
         throw new BadRequestException(
           'Could not extract any valid pages or images from the provided files.',
+        );
+      }
+      if (pageCount > maxPages) {
+        throw new BadRequestException(
+          `Combined document has ${pageCount} pages, which exceeds the maximum of ${maxPages} pages allowed for ${documentType}. Please remove unrelated or extra pages.`,
         );
       }
 
@@ -90,7 +166,7 @@ export class PdfMergerService {
       const fileName = `${cleanType}_combined_${Date.now()}.pdf`;
 
       this.logger.log(
-        `Successfully merged ${files.length} files into ${mergedPdf.getPageCount()}-page PDF (${this.formatFileSize(finalBuffer.length)}).`,
+        `Successfully merged ${files.length} files into ${pageCount}-page PDF (${this.formatFileSize(finalBuffer.length)}).`,
       );
 
       return {

@@ -40,6 +40,7 @@ import { UpdateGradeReportStatusDto } from './dto/update-grade-report-status.dto
 import { SubmitAppealDto } from './dto/submit-appeal.dto.js';
 import { ReviewAppealDto } from './dto/review-appeal.dto.js';
 import { AcademicAppealService } from './services/academic-appeal.service.js';
+import { MAX_FILES_PER_UPLOAD } from './utils/multipage-validation.util.js';
 
 interface AuthenticatedRequest {
   user: {
@@ -67,10 +68,20 @@ export class DocumentsController {
     if (!files || files.length === 0) {
       throw new BadRequestException('At least one file must be provided.');
     }
+    if (files.length > MAX_FILES_PER_UPLOAD) {
+      throw new BadRequestException(
+        `You can upload up to ${MAX_FILES_PER_UPLOAD} files per document.`,
+      );
+    }
     const maxSizeBytes = 10 * 1024 * 1024; // 10MB per file
     const allowedExtensions = /(jpg|jpeg|png|webp|pdf)$/i;
 
     for (const f of files) {
+      if (f.size === 0) {
+        throw new BadRequestException(
+          `File "${f.originalname}" is empty. Please upload a valid, readable file.`,
+        );
+      }
       if (f.size > maxSizeBytes) {
         throw new BadRequestException(
           `File "${f.originalname}" exceeds the 10MB size limit.`,

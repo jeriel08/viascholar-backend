@@ -20,6 +20,7 @@ import {
   matchApplicantName,
   requiresApplicantNameMatch,
 } from '../utils/name-match.util.js';
+import { validateExtractedPages } from '../utils/multipage-validation.util.js';
 
 interface ExtractedDocumentData {
   academic_year?: string;
@@ -96,7 +97,11 @@ export class DocumentOcrService {
       const isCcgDoc = doc.document_type === 'CCG' || documentType === 'CCG';
 
       if (isCcgDoc) {
-        if (detectedDocType === 'STATEMENT_OF_ACCOUNT') {
+        if (detectedDocType === 'PROSPECTUS') {
+          isInvalidOrMismatchedType = true;
+          mismatchRejectionReason =
+            'Invalid document type: A Curriculum Prospectus was detected instead of a Certified Copy of Grades (CCG). Please upload your official grade slip from your registrar.';
+        } else if (detectedDocType === 'STATEMENT_OF_ACCOUNT') {
           isInvalidOrMismatchedType = true;
           mismatchRejectionReason =
             'Invalid document type: You uploaded a Statement of Account / Tuition Assessment instead of a Certified Copy of Grades (CCG). Please upload your official grade slip from your registrar.';
@@ -123,17 +128,20 @@ export class DocumentOcrService {
         }
       } else {
         if (
+          detectedDocType === 'PROSPECTUS' ||
           detectedDocType === 'STATEMENT_OF_ACCOUNT' ||
           detectedDocType === 'CERTIFICATE_OF_REGISTRATION' ||
           detectedDocType === 'OTHER'
         ) {
           isInvalidOrMismatchedType = true;
           mismatchRejectionReason = `Invalid document type: The uploaded document appears to be ${
-            detectedDocType === 'STATEMENT_OF_ACCOUNT'
-              ? 'a Statement of Account / Billing'
-              : detectedDocType === 'CERTIFICATE_OF_REGISTRATION'
-                ? 'a Certificate of Registration / Enrollment Schedule'
-                : 'an unsupported document'
+            detectedDocType === 'PROSPECTUS'
+              ? 'a Curriculum Prospectus'
+              : detectedDocType === 'STATEMENT_OF_ACCOUNT'
+                ? 'a Statement of Account / Billing'
+                : detectedDocType === 'CERTIFICATE_OF_REGISTRATION'
+                  ? 'a Certificate of Registration / Enrollment Schedule'
+                  : 'an unsupported document'
           }, not an official grade report or transcript. Please upload a valid grade record.`;
         } else if (isUpperclassman && detectedDocType === 'FORM_138') {
           isInvalidOrMismatchedType = true;
@@ -156,6 +164,25 @@ export class DocumentOcrService {
               ? 'Transcript of Records (TOR)'
               : 'Certificate of Grades'
           } was detected. Please remove this document and upload your high school report card.`;
+        }
+      }
+
+      // Per-page integrity check: reject mixed/unrelated pages, different student names, or different terms (CCG)
+      if (!isInvalidOrMismatchedType) {
+        const pageValidation = validateExtractedPages({
+          expectedFlow: isCcgDoc
+            ? 'CCG'
+            : isUpperclassman
+              ? 'TOR'
+              : 'FORM_138',
+          pageClassifications: extractedData.page_classifications,
+          hasMixedOrUnrelatedPages: extractedData.has_mixed_or_unrelated_pages,
+          profile: doc.scholar_profile,
+          enforceSingleTerm: isCcgDoc,
+        });
+        if (!pageValidation.valid) {
+          isInvalidOrMismatchedType = true;
+          mismatchRejectionReason = pageValidation.reason;
         }
       }
 
@@ -245,6 +272,9 @@ export class DocumentOcrService {
       } else if (detectedDocType === 'CERTIFICATE_OF_REGISTRATION') {
         detectedHumanType = 'Certificate of Registration';
         detectedLabel = 'Certificate of Registration (COR)';
+      } else if (detectedDocType === 'PROSPECTUS') {
+        detectedHumanType = 'Prospectus';
+        detectedLabel = 'Curriculum Prospectus (Unsupported Here)';
       } else if (detectedDocType === 'OTHER') {
         detectedHumanType = 'Other Document';
         detectedLabel = 'Unsupported Document';

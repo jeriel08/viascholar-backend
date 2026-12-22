@@ -8,6 +8,7 @@ import {
 import { LlamaExtractService } from '../../documents/extractors/llama-extract.service.js';
 import { InputDocumentFile } from '../../documents/extractors/document-extractor.interface.js';
 import { normalizeSubjectCode as normalizeSubjectCodeShared } from '../../common/utils/subject-matching.util.js';
+import { validateExtractedPages } from '../../documents/utils/multipage-validation.util.js';
 
 export interface ExtractedCorSubject {
   subject_code: string;
@@ -267,6 +268,16 @@ export class EnrollmentOcrService {
     );
 
     // 1. Strict Document Type Checking
+    if (raw.detected_document_type === 'PROSPECTUS') {
+      throw new BadRequestException(
+        'Invalid document type: A Curriculum Prospectus was detected instead of a Certificate of Registration (COR). Please upload your official COR or Class Schedule.',
+      );
+    }
+    if (raw.detected_document_type === 'GRADE_REPORT') {
+      throw new BadRequestException(
+        'Invalid document type: A grade report was detected instead of a Certificate of Registration (COR). Please upload your official COR or Class Schedule.',
+      );
+    }
     if (
       raw.detected_document_type === 'STATEMENT_OF_ACCOUNT' ||
       (raw.is_assessment_form && !raw.is_class_schedule)
@@ -274,6 +285,15 @@ export class EnrollmentOcrService {
       throw new BadRequestException(
         'The uploaded document is a Statement of Account or Tuition Fee Assessment. Please upload your Proof of Enrolled Subjects (Certificate of Registration / Class Schedule) in this input, or switch to Consolidated mode if your form contains both.',
       );
+    }
+    const corPageValidation = validateExtractedPages({
+      expectedFlow: 'COR',
+      pageClassifications: raw.page_classifications,
+      hasMixedOrUnrelatedPages: raw.has_mixed_or_unrelated_pages,
+      enforceSingleTerm: true,
+    });
+    if (!corPageValidation.valid) {
+      throw new BadRequestException(corPageValidation.reason);
     }
     const rawSubjects = Array.isArray(raw.subjects) ? raw.subjects : [];
     if (raw.detected_document_type === 'OTHER' || rawSubjects.length === 0) {
@@ -339,6 +359,16 @@ export class EnrollmentOcrService {
     );
 
     // 1. Strict Document Type Checking
+    if (raw.detected_document_type === 'PROSPECTUS') {
+      throw new BadRequestException(
+        'Invalid document type: A Curriculum Prospectus was detected instead of a Statement of Account (SOA). Please upload your official Tuition Fee Assessment or SOA.',
+      );
+    }
+    if (raw.detected_document_type === 'GRADE_REPORT') {
+      throw new BadRequestException(
+        'Invalid document type: A grade report was detected instead of a Statement of Account (SOA). Please upload your official Tuition Fee Assessment or SOA.',
+      );
+    }
     if (
       raw.detected_document_type === 'CERTIFICATE_OF_REGISTRATION' ||
       (raw.is_class_schedule && !raw.is_assessment_form)
@@ -351,6 +381,15 @@ export class EnrollmentOcrService {
       throw new BadRequestException(
         'The uploaded document does not appear to be an official Statement of Account or Tuition Assessment. Please upload a valid billing or ledger document.',
       );
+    }
+    const soaPageValidation = validateExtractedPages({
+      expectedFlow: 'SOA',
+      pageClassifications: raw.page_classifications,
+      hasMixedOrUnrelatedPages: raw.has_mixed_or_unrelated_pages,
+      enforceSingleTerm: true,
+    });
+    if (!soaPageValidation.valid) {
+      throw new BadRequestException(soaPageValidation.reason);
     }
 
     const billing = this.extractBillingFields(raw);
@@ -400,10 +439,29 @@ export class EnrollmentOcrService {
       () => this.llamaExtractService.extractConsolidatedEnrollmentData(input),
     );
 
+    if (raw.detected_document_type === 'PROSPECTUS') {
+      throw new BadRequestException(
+        'Invalid document type: A Curriculum Prospectus was detected instead of a Consolidated Enrollment & Assessment Form. Please upload your official matriculation form.',
+      );
+    }
+    if (raw.detected_document_type === 'GRADE_REPORT') {
+      throw new BadRequestException(
+        'Invalid document type: A grade report was detected instead of a Consolidated Enrollment & Assessment Form. Please upload your official matriculation form.',
+      );
+    }
     if (raw.detected_document_type === 'OTHER') {
       throw new BadRequestException(
         'The uploaded document does not appear to be an official Consolidated Enrollment & Assessment Form. Please upload a valid matriculation document showing both enrolled subjects and tuition fees.',
       );
+    }
+    const consolidatedPageValidation = validateExtractedPages({
+      expectedFlow: 'CONSOLIDATED',
+      pageClassifications: raw.page_classifications,
+      hasMixedOrUnrelatedPages: raw.has_mixed_or_unrelated_pages,
+      enforceSingleTerm: true,
+    });
+    if (!consolidatedPageValidation.valid) {
+      throw new BadRequestException(consolidatedPageValidation.reason);
     }
 
     const rawSubjects = Array.isArray(raw.subjects) ? raw.subjects : [];
