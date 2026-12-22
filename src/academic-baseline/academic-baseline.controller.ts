@@ -3,6 +3,8 @@ import {
   Body,
   Controller,
   Get,
+  HttpCode,
+  HttpStatus,
   Param,
   ParseIntPipe,
   Patch,
@@ -148,6 +150,7 @@ export class AcademicBaselineController {
 
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   @Post('upload-prospectus')
+  @HttpCode(HttpStatus.ACCEPTED)
   @Roles(Role.SCHOLAR, Role.APPLICANT)
   @UseInterceptors(AnyFilesInterceptor())
   @ApiConsumes('multipart/form-data')
@@ -175,6 +178,22 @@ export class AcademicBaselineController {
     return this.baselineDocumentIngestionService.uploadProspectus(
       req.user.user_id,
       files,
+    );
+  }
+
+  @Get('prospectus-job')
+  @Roles(Role.SCHOLAR, Role.APPLICANT)
+  @ApiOperation({
+    summary:
+      'Check background prospectus OCR extraction job status for reconnect/refresh recovery',
+  })
+  getProspectusJobStatus(
+    @Request() req: AuthenticatedRequest,
+    @Query('jobId') jobId?: string,
+  ) {
+    return this.baselineDocumentIngestionService.getProspectusJobStatus(
+      req.user.user_id,
+      jobId,
     );
   }
 

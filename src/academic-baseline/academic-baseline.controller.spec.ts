@@ -43,6 +43,7 @@ describe('AcademicBaselineController', () => {
       getScholarDashboardSummary: vi.fn(),
       selectOrProposeSchool: vi.fn(),
       uploadProspectus: vi.fn(),
+      getProspectusJobStatus: vi.fn(),
       updateProspectusSubjects: vi.fn(),
       submitForReview: vi.fn(),
       getProspectusHistoryByProfileId: vi.fn(),
@@ -240,6 +241,23 @@ describe('AcademicBaselineController', () => {
       expect(serviceMock.uploadProspectus).toHaveBeenCalledWith(42, files);
     });
 
+    it('delegates getProspectusJobStatus to the service', () => {
+      const expected = {
+        job_id: 'job-1',
+        user_id: 42,
+        status: 'PROCESSING',
+      };
+      serviceMock.getProspectusJobStatus.mockReturnValue(expected);
+
+      const result = controller.getProspectusJobStatus(req, 'job-1');
+
+      expect(serviceMock.getProspectusJobStatus).toHaveBeenCalledWith(
+        42,
+        'job-1',
+      );
+      expect(result).toBe(expected);
+    });
+
     it('delegates updateMyProspectusSubjects to the service', async () => {
       const expected = { message: 'Prospectus subjects saved successfully.' };
       serviceMock.updateProspectusSubjects.mockResolvedValue(expected);
@@ -377,6 +395,7 @@ describe('AcademicBaselineController', () => {
       for (const name of [
         'selectSchool',
         'uploadProspectus',
+        'getProspectusJobStatus',
         'updateMyProspectusSubjects',
         'submitForReview',
         'getMyProspectusHistory',

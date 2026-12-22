@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { BadRequestException, ForbiddenException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+} from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { BaselineDocumentIngestionService } from './baseline-document-ingestion.service.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
@@ -248,7 +252,16 @@ describe('BaselineDocumentIngestionService', () => {
     });
 
     it('stores the document and extracted curriculum draft', async () => {
-      const result = await service.uploadProspectus(7, files);
+      const accepted = await service.uploadProspectus(7, files);
+
+      expect(accepted).toEqual({
+        status: 'PROCESSING',
+        job_id: anyArg(String),
+        file_name: 'prospectus.pdf',
+        message: expect.stringContaining('Extracting curriculum subjects'),
+      });
+
+      await service.waitForPendingJob(7);
 
       expect(cloudinary.uploadBuffer).toHaveBeenCalledWith(
         files[0].buffer,
@@ -347,11 +360,13 @@ describe('BaselineDocumentIngestionService', () => {
       expect(events.emitToUser).toHaveBeenCalledWith(
         7,
         'baseline:prospectus_processed',
-        {
+        objectMatching({
+          jobId: accepted.job_id,
           prospectusId: 60,
           subjectsCount: 2,
           status: 'PENDING_HISTORICAL_CCG',
-        },
+          prospectus: objectMatching({ prospectus_id: 60 }),
+        }),
       );
       expect(events.emitToStaff).toHaveBeenCalledWith(
         'baseline:prospectus_processed',
@@ -364,12 +379,37 @@ describe('BaselineDocumentIngestionService', () => {
       expect(cache.del).toHaveBeenCalledWith('baseline:scholar:7');
       expect(cache.del).toHaveBeenCalledWith('baseline:review:11');
       expect(cache.del).toHaveBeenCalledWith('dashboard:scholar:7');
-      expect(result.academic_baseline_status).toBe('PENDING_HISTORICAL_CCG');
-      expect(result.message).toContain('Prospectus extracted');
-      expect(result.prospectus!.prospectus_id).toBe(60);
+      expect(service.getProspectusJobStatus(7, accepted.job_id)).toEqual(
+        objectMatching({
+          job_id: accepted.job_id,
+          status: 'COMPLETED',
+          prospectus_id: 60,
+          subjects_count: 2,
+          academic_baseline_status: 'PENDING_HISTORICAL_CCG',
+        }),
+      );
     });
 
-    it('merges multi-page prospectus uploads into a unified PDF for Cloudinary while passing all pages to OCR', async () => {
+    it('rejects concurrent uploads while a prospectus job is still PROCESSING', async () => {
+      let releaseOcr!: () => void;
+      ocr.processProspectusExtraction.mockReturnValueOnce(
+        new Promise((resolve) => {
+          releaseOcr = () => resolve(makeExtractedProspectus());
+        }),
+      );
+
+      await service.uploadProspectus(7, files);
+
+      await expect(service.uploadProspectus(7, files)).rejects.toThrow(
+        ConflictException,
+      );
+      expect(ocr.processProspectusExtraction).toHaveBeenCalledTimes(1);
+
+      releaseOcr();
+      await service.waitForPendingJob(7);
+    });
+
+    it('merges multi-page prospectus uploads into a unified PDF once and passes the merged buffer to both OCR and Cloudinary', async () => {
       const multiFiles = [
         makeFile({
           originalname: 'page1.jpg',
@@ -406,6 +446,7 @@ describe('BaselineDocumentIngestionService', () => {
       });
 
       await service.uploadProspectus(7, multiFiles);
+      await service.waitForPendingJob(7);
 
       expect(pdfMerger.processAndMergeFiles).toHaveBeenCalledWith(
         multiFiles,
@@ -417,14 +458,14 @@ describe('BaselineDocumentIngestionService', () => {
         expect.stringMatching(/^prospectus_11_\d+$/),
         'auto',
       );
-      expect(ocr.processProspectusExtraction).toHaveBeenCalledWith(
-        multiFiles.map((f) => ({
-          buffer: f.buffer,
-          mimeType: f.mimetype,
-          fileName: f.originalname,
+      expect(ocr.processProspectusExtraction).toHaveBeenCalledWith([
+        {
+          buffer: mergedBuffer,
+          mimeType: 'application/pdf',
+          fileName: 'prospectus_combined_123.pdf',
           fileUrl: '',
-        })),
-      );
+        },
+      ]);
       expect(prisma.scholarDocument.create).toHaveBeenCalledWith({
         data: {
           scholar_profile_id: 11,
@@ -441,6 +482,7 @@ describe('BaselineDocumentIngestionService', () => {
 
     it('deletes all prior subjects including CREDITED ones when replacing an unfrozen prospectus', async () => {
       await service.uploadProspectus(7, files);
+      await service.waitForPendingJob(7);
 
       expect(prisma.prospectusSubject.deleteMany).toHaveBeenCalledWith({
         where: { prospectus_id: 60 },
@@ -454,7 +496,8 @@ describe('BaselineDocumentIngestionService', () => {
         makeScholar({ academic_baseline_status: 'PENDING_COORDINATOR_REVIEW' }),
       );
 
-      const result = await service.uploadProspectus(7, files);
+      const accepted = await service.uploadProspectus(7, files);
+      await service.waitForPendingJob(7);
 
       expect(prisma.scholarProspectus.upsert).toHaveBeenCalledWith(
         objectMatching({
@@ -469,13 +512,17 @@ describe('BaselineDocumentIngestionService', () => {
         where: { profile_id: 11 },
         data: { academic_baseline_status: 'PENDING_COORDINATOR_REVIEW' },
       });
-      expect(result.academic_baseline_status).toBe(
-        'PENDING_COORDINATOR_REVIEW',
+      expect(service.getProspectusJobStatus(7, accepted.job_id)).toEqual(
+        objectMatching({
+          status: 'COMPLETED',
+          academic_baseline_status: 'PENDING_COORDINATOR_REVIEW',
+        }),
       );
     });
 
     it('cleans up superseded unverified PROSPECTUS documents after upload', async () => {
       await service.uploadProspectus(7, files);
+      await service.waitForPendingJob(7);
 
       expect(prisma.scholarDocument.deleteMany).toHaveBeenCalledWith({
         where: {
@@ -498,6 +545,7 @@ describe('BaselineDocumentIngestionService', () => {
       });
 
       await service.uploadProspectus(7, files);
+      await service.waitForPendingJob(7);
 
       expect(prisma.prospectusSubject.createMany).not.toHaveBeenCalled();
       expect(prisma.scholarProspectus.upsert).toHaveBeenCalledWith(
@@ -513,26 +561,54 @@ describe('BaselineDocumentIngestionService', () => {
       );
     });
 
-    it('propagates OCR failures before writing to the database', async () => {
+    it('emits baseline:prospectus_failed and skips Cloudinary upload when OCR fails', async () => {
       ocr.processProspectusExtraction.mockRejectedValue(
         new Error('LlamaExtract unavailable'),
       );
 
-      await expect(service.uploadProspectus(7, files)).rejects.toThrow(
-        'LlamaExtract unavailable',
-      );
+      const accepted = await service.uploadProspectus(7, files);
+      await service.waitForPendingJob(7);
+
+      expect(cloudinary.uploadBuffer).not.toHaveBeenCalled();
       expect(prisma.scholarDocument.create).not.toHaveBeenCalled();
+      expect(events.emitToUser).toHaveBeenCalledWith(
+        7,
+        'baseline:prospectus_failed',
+        objectMatching({
+          jobId: accepted.job_id,
+          statusCode: 500,
+        }),
+      );
+      expect(service.getProspectusJobStatus(7, accepted.job_id)).toEqual(
+        objectMatching({
+          status: 'FAILED',
+          error: anyArg(String),
+        }),
+      );
     });
 
-    it('propagates Cloudinary failures before writing to the database', async () => {
+    it('emits baseline:prospectus_failed before writing to the database when Cloudinary fails', async () => {
       cloudinary.uploadBuffer.mockRejectedValue(
         new Error('Cloudinary upload failed'),
       );
 
-      await expect(service.uploadProspectus(7, files)).rejects.toThrow(
-        'Cloudinary upload failed',
-      );
+      const accepted = await service.uploadProspectus(7, files);
+      await service.waitForPendingJob(7);
+
       expect(prisma.scholarDocument.create).not.toHaveBeenCalled();
+      expect(events.emitToUser).toHaveBeenCalledWith(
+        7,
+        'baseline:prospectus_failed',
+        objectMatching({
+          jobId: accepted.job_id,
+          statusCode: 500,
+        }),
+      );
+      expect(service.getProspectusJobStatus(7, accepted.job_id)).toEqual(
+        objectMatching({
+          status: 'FAILED',
+        }),
+      );
     });
 
     describe('shift/transfer validation (PENDING_SHIFT_PROSPECTUS)', () => {
@@ -563,16 +639,31 @@ describe('BaselineDocumentIngestionService', () => {
         });
       });
 
-      it('blocks uploading an empty-subject document during a shift', async () => {
+      it('blocks uploading an empty-subject document during a shift and avoids Cloudinary upload', async () => {
         ocr.processProspectusExtraction.mockResolvedValue({
           course_name: 'BS Computer Science',
           subjects: [],
         });
 
-        await expect(service.uploadProspectus(7, files)).rejects.toThrow(
-          BadRequestException,
-        );
+        const accepted = await service.uploadProspectus(7, files);
+        await service.waitForPendingJob(7);
+
+        expect(cloudinary.uploadBuffer).not.toHaveBeenCalled();
         expect(prisma.scholarDocument.create).not.toHaveBeenCalled();
+        expect(events.emitToUser).toHaveBeenCalledWith(
+          7,
+          'baseline:prospectus_failed',
+          objectMatching({
+            jobId: accepted.job_id,
+            statusCode: 400,
+          }),
+        );
+        expect(service.getProspectusJobStatus(7, accepted.job_id)).toEqual(
+          objectMatching({
+            status: 'FAILED',
+            error: expect.stringMatching(/no curriculum subjects/i),
+          }),
+        );
       });
 
       it('blocks re-uploading the exact same file hash from the previous prospectus', async () => {
@@ -599,10 +690,20 @@ describe('BaselineDocumentIngestionService', () => {
           subjects: fiveOldSubjects,
         });
 
-        await expect(service.uploadProspectus(7, files)).rejects.toThrow(
-          /matches your previous program/i,
-        );
+        const accepted = await service.uploadProspectus(7, files);
+        await service.waitForPendingJob(7);
+
+        expect(cloudinary.uploadBuffer).not.toHaveBeenCalled();
         expect(prisma.scholarDocument.create).not.toHaveBeenCalled();
+        expect(events.emitToUser).toHaveBeenCalledWith(
+          7,
+          'baseline:prospectus_failed',
+          objectMatching({
+            jobId: accepted.job_id,
+            statusCode: 400,
+            message: expect.stringMatching(/matches your previous program/i),
+          }),
+        );
       });
 
       it('blocks uploading a prospectus for an unapproved third program', async () => {
@@ -612,10 +713,22 @@ describe('BaselineDocumentIngestionService', () => {
           subjects: [{ subject_code: 'ACC101' }],
         });
 
-        await expect(service.uploadProspectus(7, files)).rejects.toThrow(
-          /does not match your Grantor-approved program/i,
-        );
+        const accepted = await service.uploadProspectus(7, files);
+        await service.waitForPendingJob(7);
+
+        expect(cloudinary.uploadBuffer).not.toHaveBeenCalled();
         expect(prisma.scholarDocument.create).not.toHaveBeenCalled();
+        expect(events.emitToUser).toHaveBeenCalledWith(
+          7,
+          'baseline:prospectus_failed',
+          objectMatching({
+            jobId: accepted.job_id,
+            statusCode: 400,
+            message: expect.stringMatching(
+              /does not match your Grantor-approved program/i,
+            ),
+          }),
+        );
       });
 
       it('blocks uploading a prospectus with >= 85% identical subjects to the old prospectus even if title is omitted', async () => {
@@ -628,10 +741,22 @@ describe('BaselineDocumentIngestionService', () => {
           subjects: fiveOldSubjects,
         });
 
-        await expect(service.uploadProspectus(7, files)).rejects.toThrow(
-          /same curriculum subjects as your previous program prospectus/i,
-        );
+        const accepted = await service.uploadProspectus(7, files);
+        await service.waitForPendingJob(7);
+
+        expect(cloudinary.uploadBuffer).not.toHaveBeenCalled();
         expect(prisma.scholarDocument.create).not.toHaveBeenCalled();
+        expect(events.emitToUser).toHaveBeenCalledWith(
+          7,
+          'baseline:prospectus_failed',
+          objectMatching({
+            jobId: accepted.job_id,
+            statusCode: 400,
+            message: expect.stringMatching(
+              /same curriculum subjects as your previous program prospectus/i,
+            ),
+          }),
+        );
       });
 
       it('allows uploading a valid new program prospectus with credited subjects', async () => {
@@ -663,9 +788,17 @@ describe('BaselineDocumentIngestionService', () => {
           ],
         });
 
-        const res = await service.uploadProspectus(7, files);
-        expect(res.academic_baseline_status).toBe('PENDING_SHIFT_PROSPECTUS');
+        const accepted = await service.uploadProspectus(7, files);
+        await service.waitForPendingJob(7);
+
+        expect(cloudinary.uploadBuffer).toHaveBeenCalled();
         expect(prisma.scholarDocument.create).toHaveBeenCalled();
+        expect(service.getProspectusJobStatus(7, accepted.job_id)).toEqual(
+          objectMatching({
+            status: 'COMPLETED',
+            academic_baseline_status: 'PENDING_SHIFT_PROSPECTUS',
+          }),
+        );
       });
     });
   });

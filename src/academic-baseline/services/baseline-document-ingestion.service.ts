@@ -1,7 +1,9 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
+  HttpException,
   Injectable,
   Logger,
   NotFoundException,
@@ -16,7 +18,10 @@ import {
 } from '../prospectus-ocr.service.js';
 import { AppCacheService } from '../../common/cache/app-cache.service.js';
 import { jwtUserCacheKey } from '../../auth/strategies/jwt.strategy.js';
-import { PdfMergerService } from '../../documents/services/pdf-merger.service.js';
+import {
+  PdfMergerService,
+  type ProcessedDocumentFile,
+} from '../../documents/services/pdf-merger.service.js';
 import {
   archiveProspectusToHistory,
   findLatestApprovedShift,
@@ -108,9 +113,27 @@ function programsMatch(
   return false;
 }
 
+export interface ProspectusJobRecord {
+  job_id: string;
+  user_id: number;
+  status: 'PROCESSING' | 'COMPLETED' | 'FAILED';
+  file_name: string;
+  started_at: string;
+  completed_at?: string;
+  error?: string;
+  prospectus_id?: number;
+  subjects_count?: number;
+  academic_baseline_status?: string;
+}
+
+const JOB_STALE_PROCESSING_MS = 10 * 60 * 1000;
+const JOB_RETENTION_MS = 15 * 60 * 1000;
+
 @Injectable()
 export class BaselineDocumentIngestionService {
   private readonly logger = new Logger(BaselineDocumentIngestionService.name);
+  private readonly jobsByUser = new Map<number, ProspectusJobRecord>();
+  private readonly activePromisesByUser = new Map<number, Promise<void>>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -122,7 +145,36 @@ export class BaselineDocumentIngestionService {
     private readonly pdfMergerService: PdfMergerService,
   ) {}
 
-  // 1. Upload Prospectus Document & Trigger Batch Ingestion OCR
+  private pruneExpiredJobs(): void {
+    const now = Date.now();
+    for (const [uid, job] of this.jobsByUser.entries()) {
+      const refIso = job.completed_at ?? job.started_at;
+      const ageMs = now - new Date(refIso).getTime();
+      const maxAge =
+        job.status === 'PROCESSING' ? JOB_STALE_PROCESSING_MS : JOB_RETENTION_MS;
+      if (ageMs > maxAge) {
+        this.jobsByUser.delete(uid);
+      }
+    }
+  }
+
+  getProspectusJobStatus(
+    userId: number,
+    jobId?: string,
+  ): ProspectusJobRecord | null {
+    this.pruneExpiredJobs();
+    const record = this.jobsByUser.get(userId) ?? null;
+    if (jobId && record && record.job_id !== jobId) {
+      return null;
+    }
+    return record;
+  }
+
+  waitForPendingJob(userId: number): Promise<void> {
+    return this.activePromisesByUser.get(userId) ?? Promise.resolve();
+  }
+
+  // 1. Upload Prospectus Document & Trigger Async Background OCR Ingestion
   async uploadProspectus(userId: number, files: Express.Multer.File[]) {
     if (!files || files.length === 0) {
       throw new BadRequestException(
@@ -160,6 +212,14 @@ export class BaselineDocumentIngestionService {
     if (scholar.prospectus?.is_frozen && !isShiftUpload) {
       throw new ForbiddenException(
         'Your academic baseline curriculum is already frozen and cannot be modified.',
+      );
+    }
+
+    this.pruneExpiredJobs();
+    const existingJob = this.jobsByUser.get(userId);
+    if (existingJob?.status === 'PROCESSING') {
+      throw new ConflictException(
+        'Your curriculum prospectus is already being processed. Please wait for extraction to finish.',
       );
     }
 
@@ -212,35 +272,103 @@ export class BaselineDocumentIngestionService {
       }
     }
 
-    const inputFiles = files.map((f) => ({
-      buffer: f.buffer,
-      mimeType: f.mimetype,
-      fileName: f.originalname,
-      fileUrl: '',
-    }));
-
     const processed = await this.pdfMergerService.processAndMergeFiles(
       files,
       'prospectus',
     );
 
-    // Execute Cloudinary upload (merged PDF for multi-page) and OCR extraction concurrently
-    const [uploadResult, extracted] = await Promise.all([
-      this.cloudinaryService.uploadBuffer(
+    const jobId = randomUUID();
+    const jobRecord: ProspectusJobRecord = {
+      job_id: jobId,
+      user_id: userId,
+      status: 'PROCESSING',
+      file_name: processed.fileName,
+      started_at: new Date().toISOString(),
+    };
+    this.jobsByUser.set(userId, jobRecord);
+
+    const task = this.processProspectusInBackground({
+      jobId,
+      userId,
+      scholar,
+      processed,
+      fileHash,
+      isShiftUpload,
+      isPendingCoordinatorReview,
+    }).finally(() => {
+      if (this.activePromisesByUser.get(userId) === task) {
+        this.activePromisesByUser.delete(userId);
+      }
+    });
+    this.activePromisesByUser.set(userId, task);
+    void task;
+
+    return {
+      status: 'PROCESSING' as const,
+      job_id: jobId,
+      file_name: processed.fileName,
+      message:
+        'Prospectus received. Extracting curriculum subjects in the background...',
+    };
+  }
+
+  private async processProspectusInBackground(params: {
+    jobId: string;
+    userId: number;
+    scholar: {
+      profile_id: number;
+      first_name: string;
+      last_name: string;
+      course_of_study: string | null;
+      school_name?: string | null;
+      prospectus?: {
+        prospectus_id: number;
+        document?: { uploaded_at?: Date | string | null } | null;
+        subjects?: Array<{ subject_code: string }>;
+      } | null;
+    };
+    processed: ProcessedDocumentFile;
+    fileHash: string;
+    isShiftUpload: boolean;
+    isPendingCoordinatorReview: boolean;
+  }): Promise<void> {
+    const {
+      jobId,
+      userId,
+      scholar,
+      processed,
+      fileHash,
+      isShiftUpload,
+      isPendingCoordinatorReview,
+    } = params;
+
+    try {
+      // Pass the already-merged buffer so PDF merging is not performed twice
+      const extracted =
+        await this.prospectusOcrService.processProspectusExtraction([
+          {
+            buffer: processed.buffer,
+            mimeType: processed.mimeType,
+            fileName: processed.fileName,
+            fileUrl: '',
+          },
+        ]);
+
+      if (isShiftUpload) {
+        await this.validateShiftedProspectusUpload(scholar, extracted, fileHash);
+      }
+
+      // Upload to Cloudinary only after OCR & shift validation pass to avoid orphans
+      const uploadResult = await this.cloudinaryService.uploadBuffer(
         processed.buffer,
         'viascholar/prospectus',
         `prospectus_${scholar.profile_id}_${Date.now()}`,
         'auto',
-      ),
-      this.prospectusOcrService.processProspectusExtraction(inputFiles),
-    ]);
+      );
 
-    if (isShiftUpload) {
-      await this.validateShiftedProspectusUpload(scholar, extracted, fileHash);
-
-      // Safety net: if a pre-shift prospectus was still present on the scholar
-      // profile (e.g., recovered from a stale review), snapshot its grades first.
-      if (scholar.prospectus) {
+      if (isShiftUpload && scholar.prospectus) {
+        // Safety net: if a pre-shift prospectus was still present on the scholar
+        // profile (e.g., recovered from a stale review), snapshot its grades first.
         const latestShift = await findLatestApprovedShift(
           this.prisma,
           scholar.profile_id,
@@ -255,160 +383,223 @@ export class BaselineDocumentIngestionService {
           shiftReviewedMs > 0 &&
           (existingDocMs === 0 || existingDocMs <= shiftReviewedMs)
         ) {
-          await archiveProspectusToHistory(this.prisma, scholar.prospectus, {
-            scholarProfileId: scholar.profile_id,
-            academicChangeRequestId: latestShift?.request_id ?? null,
-            schoolName: scholar.school_name ?? null,
-            archiveReason: latestShift?.change_type || 'PROGRAM_SHIFT',
-          });
+          await archiveProspectusToHistory(
+            this.prisma,
+            scholar.prospectus as Parameters<
+              typeof archiveProspectusToHistory
+            >[1],
+            {
+              scholarProfileId: scholar.profile_id,
+              academicChangeRequestId: latestShift?.request_id ?? null,
+              schoolName: scholar.school_name ?? null,
+              archiveReason: latestShift?.change_type || 'PROGRAM_SHIFT',
+            },
+          );
         }
       }
-    }
 
-    const doc = await this.prisma.scholarDocument.create({
-      data: {
-        scholar_profile_id: scholar.profile_id,
-        document_type: 'PROSPECTUS',
-        label: 'Curriculum Evaluation / Prospectus Sheet',
-        file_name: processed.fileName,
-        file_url: uploadResult.secure_url,
-        file_size: processed.fileSize,
-        file_type: processed.isPdf
-          ? 'pdf'
-          : processed.mimeType.split('/')[1] || 'pdf',
-        status: 'PASSED_PRECHECK',
-      },
-    });
+      const doc = await this.prisma.scholarDocument.create({
+        data: {
+          scholar_profile_id: scholar.profile_id,
+          document_type: 'PROSPECTUS',
+          label: 'Curriculum Evaluation / Prospectus Sheet',
+          file_name: processed.fileName,
+          file_url: uploadResult.secure_url,
+          file_size: processed.fileSize,
+          file_type: processed.isPdf
+            ? 'pdf'
+            : processed.mimeType.split('/')[1] || 'pdf',
+          status: 'PASSED_PRECHECK',
+        },
+      });
 
-    const prospectus = await this.prisma.scholarProspectus.upsert({
-      where: { scholar_profile_id: scholar.profile_id },
-      create: {
-        scholar_profile_id: scholar.profile_id,
-        document_id: doc.document_id,
-        curriculum_year: extracted.curriculum_year || 'Current Catalog',
-        course_code: extracted.course_code || undefined,
-        course_name:
-          extracted.course_name || scholar.course_of_study || 'Degree Program',
-        total_units: extracted.total_units
-          ? Number(extracted.total_units)
-          : undefined,
-        status: isPendingCoordinatorReview ? 'PENDING_REVIEW' : 'DRAFT',
-      },
-      update: {
-        document_id: doc.document_id,
-        curriculum_year: extracted.curriculum_year || 'Current Catalog',
-        course_code: extracted.course_code || undefined,
-        course_name:
-          extracted.course_name || scholar.course_of_study || 'Degree Program',
-        total_units: extracted.total_units
-          ? Number(extracted.total_units)
-          : undefined,
-        status: isPendingCoordinatorReview ? 'PENDING_REVIEW' : 'DRAFT',
-        ...(isShiftUpload
-          ? {
-              is_frozen: false,
-              frozen_at: null,
-              frozen_by_employee_id: null,
-            }
-          : {}),
-      },
-    });
-
-    await this.prisma.prospectusSubject.deleteMany({
-      where: { prospectus_id: prospectus.prospectus_id },
-    });
-
-    await cleanupSupersededProspectusDocs(
-      this.prisma,
-      scholar.profile_id,
-      doc.document_id,
-    );
-
-    if (extracted.subjects.length > 0) {
-      await this.prisma.prospectusSubject.createMany({
-        data: extracted.subjects.map((sub) => ({
-          prospectus_id: prospectus.prospectus_id,
-          subject_code: sub.subject_code,
-          descriptive_title: sub.descriptive_title,
-          units: sub.units,
-          year_level: sub.year_level,
-          semester: sub.semester,
-          prerequisites: sub.prerequisites,
-          status: sub.status || 'UNTAKEN',
-          grade:
-            sub.grade !== undefined && sub.grade !== null
-              ? sub.grade
-              : undefined,
-          credited_term: sub.credited_term || undefined,
-          remarks: sub.raw_grade_str
-            ? `Extracted mark: ${sub.raw_grade_str}`
+      const prospectus = await this.prisma.scholarProspectus.upsert({
+        where: { scholar_profile_id: scholar.profile_id },
+        create: {
+          scholar_profile_id: scholar.profile_id,
+          document_id: doc.document_id,
+          curriculum_year: extracted.curriculum_year || 'Current Catalog',
+          course_code: extracted.course_code || undefined,
+          course_name:
+            extracted.course_name ||
+            scholar.course_of_study ||
+            'Degree Program',
+          total_units: extracted.total_units
+            ? Number(extracted.total_units)
             : undefined,
-        })),
+          status: isPendingCoordinatorReview ? 'PENDING_REVIEW' : 'DRAFT',
+        },
+        update: {
+          document_id: doc.document_id,
+          curriculum_year: extracted.curriculum_year || 'Current Catalog',
+          course_code: extracted.course_code || undefined,
+          course_name:
+            extracted.course_name ||
+            scholar.course_of_study ||
+            'Degree Program',
+          total_units: extracted.total_units
+            ? Number(extracted.total_units)
+            : undefined,
+          status: isPendingCoordinatorReview ? 'PENDING_REVIEW' : 'DRAFT',
+          ...(isShiftUpload
+            ? {
+                is_frozen: false,
+                frozen_at: null,
+                frozen_by_employee_id: null,
+              }
+            : {}),
+        },
+      });
+
+      await this.prisma.prospectusSubject.deleteMany({
+        where: { prospectus_id: prospectus.prospectus_id },
+      });
+
+      await cleanupSupersededProspectusDocs(
+        this.prisma,
+        scholar.profile_id,
+        doc.document_id,
+      );
+
+      if (extracted.subjects.length > 0) {
+        await this.prisma.prospectusSubject.createMany({
+          data: extracted.subjects.map((sub) => ({
+            prospectus_id: prospectus.prospectus_id,
+            subject_code: sub.subject_code,
+            descriptive_title: sub.descriptive_title,
+            units: sub.units,
+            year_level: sub.year_level,
+            semester: sub.semester,
+            prerequisites: sub.prerequisites,
+            status: sub.status || 'UNTAKEN',
+            grade:
+              sub.grade !== undefined && sub.grade !== null
+                ? sub.grade
+                : undefined,
+            credited_term: sub.credited_term || undefined,
+            remarks: sub.raw_grade_str
+              ? `Extracted mark: ${sub.raw_grade_str}`
+              : undefined,
+          })),
+        });
+      }
+
+      await this.prisma.scholarDocument.update({
+        where: { document_id: doc.document_id },
+        data: {
+          extracted_data: { ...extracted, file_hash: fileHash } as any,
+        },
+      });
+
+      const nextStatus = isShiftUpload
+        ? 'PENDING_SHIFT_PROSPECTUS'
+        : isPendingCoordinatorReview
+          ? 'PENDING_COORDINATOR_REVIEW'
+          : 'PENDING_HISTORICAL_CCG';
+
+      await this.prisma.scholarProfile.update({
+        where: { profile_id: scholar.profile_id },
+        data: { academic_baseline_status: nextStatus },
+      });
+
+      await this.auditService.log(
+        userId,
+        'PROSPECTUS_UPLOADED',
+        isPendingCoordinatorReview
+          ? `Scholar replaced prospectus while under Coordinator review. Extracted ${extracted.subjects.length} subjects (Total units: ${extracted.total_units}).`
+          : `Scholar uploaded prospectus. Extracted ${extracted.subjects.length} subjects (Total units: ${extracted.total_units}).`,
+      );
+
+      const fullProspectus = await this.prisma.scholarProspectus.findUnique({
+        where: { prospectus_id: prospectus.prospectus_id },
+        include: {
+          subjects: {
+            orderBy: [
+              { year_level: 'asc' },
+              { semester: 'asc' },
+              { subject_code: 'asc' },
+            ],
+          },
+          document: true,
+        },
+      });
+
+      await this.cacheService.del(`baseline:scholar:${userId}`);
+      await this.cacheService.del(`baseline:review:${scholar.profile_id}`);
+      await this.cacheService.del(`dashboard:scholar:${userId}`);
+      await this.cacheService?.del?.(jwtUserCacheKey(userId));
+
+      const existing = this.jobsByUser.get(userId);
+      this.jobsByUser.set(userId, {
+        job_id: jobId,
+        user_id: userId,
+        file_name: existing?.file_name ?? processed.fileName,
+        started_at: existing?.started_at ?? new Date().toISOString(),
+        status: 'COMPLETED',
+        completed_at: new Date().toISOString(),
+        prospectus_id: prospectus.prospectus_id,
+        subjects_count: extracted.subjects.length,
+        academic_baseline_status: nextStatus,
+      });
+
+      this.eventsGateway.emitToUser(userId, 'baseline:prospectus_processed', {
+        jobId,
+        prospectusId: prospectus.prospectus_id,
+        subjectsCount: extracted.subjects.length,
+        status: nextStatus,
+        prospectus: fullProspectus,
+      });
+      this.eventsGateway.emitToStaff('baseline:prospectus_processed', {
+        scholarProfileId: scholar.profile_id,
+        studentName: `${scholar.first_name} ${scholar.last_name}`.trim(),
+        subjectsCount: extracted.subjects.length,
+      });
+    } catch (err: unknown) {
+      let errorMessage =
+        'Failed to extract curriculum prospectus. Please check your file and try again.';
+      let statusCode = 500;
+
+      if (err instanceof HttpException) {
+        statusCode = err.getStatus();
+        const response = err.getResponse();
+        if (typeof response === 'string') {
+          errorMessage = response;
+        } else if (response && typeof response === 'object') {
+          const rawMsg = (response as Record<string, unknown>).message;
+          if (Array.isArray(rawMsg)) {
+            errorMessage = rawMsg.join(', ');
+          } else if (typeof rawMsg === 'string') {
+            errorMessage = rawMsg;
+          } else if (err.message) {
+            errorMessage = err.message;
+          }
+        } else if (err.message) {
+          errorMessage = err.message;
+        }
+      } else {
+        this.logger.error(
+          `Background prospectus extraction failed (job ${jobId}, user ${userId}): ${err instanceof Error ? err.message : String(err)}`,
+          err instanceof Error ? err.stack : undefined,
+        );
+      }
+
+      const existing = this.jobsByUser.get(userId);
+      this.jobsByUser.set(userId, {
+        job_id: jobId,
+        user_id: userId,
+        file_name: existing?.file_name ?? processed.fileName,
+        started_at: existing?.started_at ?? new Date().toISOString(),
+        status: 'FAILED',
+        completed_at: new Date().toISOString(),
+        error: errorMessage,
+      });
+
+      this.eventsGateway.emitToUser(userId, 'baseline:prospectus_failed', {
+        jobId,
+        message: errorMessage,
+        statusCode,
       });
     }
-
-    await this.prisma.scholarDocument.update({
-      where: { document_id: doc.document_id },
-      data: {
-        extracted_data: { ...extracted, file_hash: fileHash } as any,
-      },
-    });
-
-    const nextStatus = isShiftUpload
-      ? 'PENDING_SHIFT_PROSPECTUS'
-      : isPendingCoordinatorReview
-        ? 'PENDING_COORDINATOR_REVIEW'
-        : 'PENDING_HISTORICAL_CCG';
-
-    await this.prisma.scholarProfile.update({
-      where: { profile_id: scholar.profile_id },
-      data: { academic_baseline_status: nextStatus },
-    });
-
-    await this.auditService.log(
-      userId,
-      'PROSPECTUS_UPLOADED',
-      isPendingCoordinatorReview
-        ? `Scholar replaced prospectus while under Coordinator review. Extracted ${extracted.subjects.length} subjects (Total units: ${extracted.total_units}).`
-        : `Scholar uploaded prospectus. Extracted ${extracted.subjects.length} subjects (Total units: ${extracted.total_units}).`,
-    );
-
-    const fullProspectus = await this.prisma.scholarProspectus.findUnique({
-      where: { prospectus_id: prospectus.prospectus_id },
-      include: {
-        subjects: {
-          orderBy: [
-            { year_level: 'asc' },
-            { semester: 'asc' },
-            { subject_code: 'asc' },
-          ],
-        },
-        document: true,
-      },
-    });
-
-    await this.cacheService.del(`baseline:scholar:${userId}`);
-    await this.cacheService.del(`baseline:review:${scholar.profile_id}`);
-    await this.cacheService.del(`dashboard:scholar:${userId}`);
-    await this.cacheService?.del?.(jwtUserCacheKey(userId));
-
-    this.eventsGateway.emitToUser(userId, 'baseline:prospectus_processed', {
-      prospectusId: prospectus.prospectus_id,
-      subjectsCount: extracted.subjects.length,
-      status: nextStatus,
-    });
-    this.eventsGateway.emitToStaff('baseline:prospectus_processed', {
-      scholarProfileId: scholar.profile_id,
-      studentName: `${scholar.first_name} ${scholar.last_name}`.trim(),
-      subjectsCount: extracted.subjects.length,
-    });
-
-    return {
-      message:
-        'Prospectus extracted and curriculum baseline initialized successfully.',
-      prospectus: fullProspectus,
-      academic_baseline_status: nextStatus,
-    };
   }
 
   private async validateShiftedProspectusUpload(
