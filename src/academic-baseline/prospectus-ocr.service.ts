@@ -109,6 +109,7 @@ export class ProspectusOcrService {
       expectedFlow: 'PROSPECTUS',
       pageClassifications: rawData.page_classifications,
       hasMixedOrUnrelatedPages: rawData.has_mixed_or_unrelated_pages,
+      primaryDocumentType: rawData.detected_document_type,
       enforceSingleTerm: false,
     });
     if (!pageValidation.valid) {

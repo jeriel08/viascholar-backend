@@ -290,6 +290,7 @@ export class EnrollmentOcrService {
       expectedFlow: 'COR',
       pageClassifications: raw.page_classifications,
       hasMixedOrUnrelatedPages: raw.has_mixed_or_unrelated_pages,
+      primaryDocumentType: raw.detected_document_type,
       enforceSingleTerm: true,
     });
     if (!corPageValidation.valid) {
@@ -386,6 +387,7 @@ export class EnrollmentOcrService {
       expectedFlow: 'SOA',
       pageClassifications: raw.page_classifications,
       hasMixedOrUnrelatedPages: raw.has_mixed_or_unrelated_pages,
+      primaryDocumentType: raw.detected_document_type,
       enforceSingleTerm: true,
     });
     if (!soaPageValidation.valid) {
@@ -458,6 +460,7 @@ export class EnrollmentOcrService {
       expectedFlow: 'CONSOLIDATED',
       pageClassifications: raw.page_classifications,
       hasMixedOrUnrelatedPages: raw.has_mixed_or_unrelated_pages,
+      primaryDocumentType: raw.detected_document_type,
       enforceSingleTerm: true,
     });
     if (!consolidatedPageValidation.valid) {

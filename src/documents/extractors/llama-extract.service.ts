@@ -613,10 +613,11 @@ CRITICAL DOCUMENT TYPE CLASSIFICATION:
 
 CRITICAL DOCUMENT TYPE CLASSIFICATION:
 1. Classify the document under detected_document_type:
-   - 'STATEMENT_OF_ACCOUNT': A valid Statement of Account, Tuition Fee Assessment, Student Ledger, or Billing statement showing fees and charges (e.g., Tuition Fee, Miscellaneous, Laboratory, Total Assessment, Balance Due).
+   - 'STATEMENT_OF_ACCOUNT': A valid Statement of Account, Tuition Fee Assessment, Assessment Form, Student Portal Assessment screenshot/printout, Student Ledger, or Billing statement showing fees and charges (e.g., Tuition Fee, Miscellaneous, Laboratory, Total Assessment, Balance Due).
    - 'CERTIFICATE_OF_REGISTRATION': A Certificate of Registration, Class Schedule, or Study Load listing enrolled subjects WITHOUT a financial tuition billing assessment.
    - 'CONSOLIDATED_ENROLLMENT': Contains both an enrolled class schedule and a financial tuition fee assessment on the same document.
    - 'OTHER': Unrelated document (ID card, grade card, receipt, etc.).
+   IMPORTANT: For any valid Tuition Fee Assessment / Student Portal Assessment / Assessment Form, set BOTH the top-level detected_document_type AND page_classifications[].detected_document_type to 'STATEMENT_OF_ACCOUNT' (never 'OTHER').
 2. Set is_assessment_form to true ONLY if the document explicitly contains tuition fees, assessment breakdown, or balance due.
 3. Set has_itemized_breakdown to true ONLY if the document explicitly lists itemized fee categories or line items (e.g., Tuition Fee, Miscellaneous Fees, Laboratory Fees, Other Fees). Set has_itemized_breakdown to false if the image/file is just a student portal summary screenshot showing only a single total balance without fee breakdowns.
 4. Set is_class_schedule to true if the document is primarily a class schedule.

@@ -218,4 +218,74 @@ describe('multipage-validation.util', () => {
     expect(result.valid).toBe(false);
     expect(result.reason).toContain('Page 2 is blank or unreadable');
   });
+
+  it('normalizes assessment synonyms to STATEMENT_OF_ACCOUNT for SOA flow', () => {
+    for (const synonym of ['ASSESSMENT_FORM', 'TUITION_ASSESSMENT', 'STUDENT_LEDGER']) {
+      const result = validateExtractedPages({
+        expectedFlow: 'SOA',
+        enforceSingleTerm: true,
+        pageClassifications: [
+          {
+            page_number: 1,
+            detected_document_type: synonym,
+            belongs_to_primary_document: true,
+          },
+        ],
+      });
+
+      expect(result).toEqual({ valid: true, reason: null });
+    }
+  });
+
+  it('reconciles single-page OTHER when primaryDocumentType matches the expected flow and belongs_to_primary_document is true', () => {
+    const result = validateExtractedPages({
+      expectedFlow: 'SOA',
+      primaryDocumentType: 'STATEMENT_OF_ACCOUNT',
+      hasMixedOrUnrelatedPages: false,
+      enforceSingleTerm: true,
+      pageClassifications: [
+        {
+          page_number: 1,
+          detected_document_type: 'OTHER',
+          belongs_to_primary_document: true,
+        },
+      ],
+    });
+
+    expect(result).toEqual({ valid: true, reason: null });
+  });
+
+  it('still rejects single-page OTHER when belongs_to_primary_document is false or multi-page mixes OTHER', () => {
+    const singleRejected = validateExtractedPages({
+      expectedFlow: 'SOA',
+      primaryDocumentType: 'STATEMENT_OF_ACCOUNT',
+      pageClassifications: [
+        {
+          page_number: 1,
+          detected_document_type: 'OTHER',
+          belongs_to_primary_document: false,
+        },
+      ],
+    });
+    expect(singleRejected.valid).toBe(false);
+
+    const multiRejected = validateExtractedPages({
+      expectedFlow: 'SOA',
+      primaryDocumentType: 'STATEMENT_OF_ACCOUNT',
+      pageClassifications: [
+        {
+          page_number: 1,
+          detected_document_type: 'STATEMENT_OF_ACCOUNT',
+          belongs_to_primary_document: true,
+        },
+        {
+          page_number: 2,
+          detected_document_type: 'OTHER',
+          belongs_to_primary_document: true,
+        },
+      ],
+    });
+    expect(multiRejected.valid).toBe(false);
+    expect(multiRejected.reason).toContain('Page 2');
+  });
 });

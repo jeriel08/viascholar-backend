@@ -58,7 +58,7 @@ export const PAGE_CLASSIFICATION_SCHEMA_FIELDS = {
           type: 'string',
           enum: [...PAGE_CLASSIFICATION_DOC_TYPES],
           description:
-            "Document type visible on this specific page. Use 'CONTINUATION' for legitimate continuation pages of the primary document (e.g., Page 2 of a Form 9, extra pages of a TOR/Prospectus). Use 'GRADING_LEGEND' for the grading system/scale table on the back of a TOR/grade report.",
+            "Document type visible on this specific page. Use 'STATEMENT_OF_ACCOUNT' for Statement of Account (SOA), Tuition Fee Assessment, Assessment Form, Student Portal Assessment, Student Ledger, or Billing Statement. Use 'CERTIFICATE_OF_REGISTRATION' for COR, Class Schedule, Study Load, or Form 1. Use 'CONSOLIDATED_ENROLLMENT' for forms containing both enrolled subjects and tuition fees. Use 'PROSPECTUS' for Curriculum Prospectus, Program Checklist, or Evaluation Sheet. Use 'CONTINUATION' for legitimate continuation pages (e.g., Page 2 of a Form 9, extra pages of a TOR/Prospectus). Use 'GRADING_LEGEND' for the grading system/scale table on the back of a TOR/grade report.",
         },
         student_name: {
           type: 'string',
@@ -150,8 +150,48 @@ export function getMaxPageCountForDocumentType(documentType: string): number {
   return 10;
 }
 
+const PAGE_DOC_TYPE_SYNONYMS: Record<string, string> = {
+  SOA: 'STATEMENT_OF_ACCOUNT',
+  ASSESSMENT: 'STATEMENT_OF_ACCOUNT',
+  ASSESSMENT_FORM: 'STATEMENT_OF_ACCOUNT',
+  TUITION_ASSESSMENT: 'STATEMENT_OF_ACCOUNT',
+  TUITION_FEE_ASSESSMENT: 'STATEMENT_OF_ACCOUNT',
+  FEE_ASSESSMENT: 'STATEMENT_OF_ACCOUNT',
+  PORTAL_ASSESSMENT: 'STATEMENT_OF_ACCOUNT',
+  STUDENT_PORTAL_ASSESSMENT: 'STATEMENT_OF_ACCOUNT',
+  STUDENT_LEDGER: 'STATEMENT_OF_ACCOUNT',
+  BILLING: 'STATEMENT_OF_ACCOUNT',
+  BILLING_STATEMENT: 'STATEMENT_OF_ACCOUNT',
+  COR: 'CERTIFICATE_OF_REGISTRATION',
+  CLASS_SCHEDULE: 'CERTIFICATE_OF_REGISTRATION',
+  STUDY_LOAD: 'CERTIFICATE_OF_REGISTRATION',
+  ENROLLMENT_SCHEDULE: 'CERTIFICATE_OF_REGISTRATION',
+  FORM_1: 'CERTIFICATE_OF_REGISTRATION',
+  MATRICULATION: 'CONSOLIDATED_ENROLLMENT',
+  CERTIFICATE_OF_MATRICULATION: 'CONSOLIDATED_ENROLLMENT',
+  COM: 'CONSOLIDATED_ENROLLMENT',
+  CCG: 'CERTIFICATE_OF_GRADES',
+  COG: 'CERTIFICATE_OF_GRADES',
+  GRADE_SLIP: 'CERTIFICATE_OF_GRADES',
+  GRADE_REPORT: 'CERTIFICATE_OF_GRADES',
+  TOR: 'TRANSCRIPT_OF_RECORDS',
+  TRANSCRIPT: 'TRANSCRIPT_OF_RECORDS',
+  FORM_9: 'FORM_138',
+  SF9: 'FORM_138',
+  REPORT_CARD: 'FORM_138',
+};
+
+export function normalizePageDocType(rawType?: string | null): string {
+  const normalized = (rawType || 'OTHER')
+    .trim()
+    .toUpperCase()
+    .replace(/[\s-]+/g, '_');
+  if (!normalized) return 'OTHER';
+  return PAGE_DOC_TYPE_SYNONYMS[normalized] ?? normalized;
+}
+
 export function formatDetectedPageType(type?: string | null): string {
-  const normalized = (type || 'OTHER').trim().toUpperCase();
+  const normalized = normalizePageDocType(type);
   return DETECTED_TYPE_LABELS[normalized] ?? 'an unrelated document';
 }
 
@@ -201,6 +241,7 @@ export interface ValidateExtractedPagesOptions {
   expectedFlow: ExpectedMultiPageFlow;
   pageClassifications?: PageClassification[] | null;
   hasMixedOrUnrelatedPages?: boolean | null;
+  primaryDocumentType?: string | null;
   profile?: NameProfile | null;
   enforceSingleTerm?: boolean;
 }
@@ -217,12 +258,16 @@ export function validateExtractedPages(
     expectedFlow,
     pageClassifications,
     hasMixedOrUnrelatedPages,
+    primaryDocumentType,
     profile,
     enforceSingleTerm = false,
   } = opts;
 
   const expectedLabel = FLOW_LABELS[expectedFlow];
   const allowedTypes = ALLOWED_PAGE_TYPES[expectedFlow];
+  const normalizedPrimary = primaryDocumentType
+    ? normalizePageDocType(primaryDocumentType)
+    : null;
   const pages = Array.isArray(pageClassifications) ? pageClassifications : [];
 
   if (pages.length === 0) {
@@ -238,9 +283,19 @@ export function validateExtractedPages(
   // 1. Validate per-page document type and belonging flag
   for (const page of pages) {
     const pageNum = page.page_number || 1;
-    const normalizedType = (page.detected_document_type || 'OTHER')
-      .trim()
-      .toUpperCase();
+    let normalizedType = normalizePageDocType(page.detected_document_type);
+
+    // Reconcile single-page false-negative 'OTHER' when top-level classification already matched
+    if (
+      pages.length === 1 &&
+      normalizedType === 'OTHER' &&
+      normalizedPrimary &&
+      allowedTypes.includes(normalizedPrimary) &&
+      page.belongs_to_primary_document !== false &&
+      hasMixedOrUnrelatedPages !== true
+    ) {
+      normalizedType = normalizedPrimary;
+    }
 
     if (normalizedType === 'BLANK_OR_UNREADABLE') {
       return {
