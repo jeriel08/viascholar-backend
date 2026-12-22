@@ -101,6 +101,7 @@ export class CoordinatorBaselineService {
       created_at?: Date | string | null;
       document?: { uploaded_at?: Date | string | null } | null;
     } | null,
+    prefetchedLatestShift?: { reviewed_at?: Date | string | null } | null,
   ): Promise<boolean> {
     if (baselineStatus !== 'PENDING_SHIFT_PROSPECTUS') {
       return false;
@@ -109,19 +110,22 @@ export class CoordinatorBaselineService {
       return true;
     }
 
-    if (
-      typeof (this.prisma as any).academicChangeRequest?.findFirst !==
-      'function'
-    ) {
-      return false;
-    }
+    let latestApprovedShift = prefetchedLatestShift;
+    if (latestApprovedShift === undefined) {
+      if (
+        typeof (this.prisma as any).academicChangeRequest?.findFirst !==
+        'function'
+      ) {
+        return false;
+      }
 
-    const latestApprovedShift = await (
-      this.prisma as any
-    ).academicChangeRequest.findFirst({
-      where: { scholar_profile_id: scholarProfileId, status: 'APPROVED' },
-      orderBy: { reviewed_at: 'desc' },
-    });
+      latestApprovedShift = await (
+        this.prisma as any
+      ).academicChangeRequest.findFirst({
+        where: { scholar_profile_id: scholarProfileId, status: 'APPROVED' },
+        orderBy: { reviewed_at: 'desc' },
+      });
+    }
 
     if (!latestApprovedShift?.reviewed_at) {
       return false;
@@ -182,48 +186,51 @@ export class CoordinatorBaselineService {
     return this.cacheService.wrap(
       cacheKey,
       async () => {
-        const scholar = await this.prisma.scholarProfile.findUnique({
-          where: { profile_id: scholarProfileId },
-          include: {
-            user: { select: { email: true, created_at: true } },
-            school_grading_system: true,
-            prospectus: {
-              include: {
-                document: true,
-                subjects: {
-                  orderBy: [
-                    { year_level: 'asc' },
-                    { semester: 'asc' },
-                    { subject_code: 'asc' },
-                  ],
-                },
-                frozen_by_employee: {
-                  select: {
-                    employee_id: true,
-                    first_name: true,
-                    last_name: true,
-                    title: true,
-                    user: { select: { role: true } },
+        const [scholar, latestApprovedShift] = await Promise.all([
+          this.prisma.scholarProfile.findUnique({
+            where: { profile_id: scholarProfileId },
+            include: {
+              user: { select: { email: true, created_at: true } },
+              school_grading_system: true,
+              prospectus: {
+                include: {
+                  document: true,
+                  subjects: {
+                    orderBy: [
+                      { year_level: 'asc' },
+                      { semester: 'asc' },
+                      { subject_code: 'asc' },
+                    ],
+                  },
+                  frozen_by_employee: {
+                    select: {
+                      employee_id: true,
+                      first_name: true,
+                      last_name: true,
+                      title: true,
+                      user: { select: { role: true } },
+                    },
                   },
                 },
               },
-            },
-            documents: {
-              where: {
-                document_type: {
-                  in: [
-                    'PROSPECTUS',
-                    'HISTORICAL_CCG',
-                    'TOR',
-                    'Transcript of Records',
-                    'GRADE_SLIP',
-                  ],
+              documents: {
+                where: {
+                  document_type: {
+                    in: [
+                      'PROSPECTUS',
+                      'HISTORICAL_CCG',
+                      'TOR',
+                      'Transcript of Records',
+                      'GRADE_SLIP',
+                    ],
+                  },
                 },
+                orderBy: { uploaded_at: 'desc' },
               },
-              orderBy: { uploaded_at: 'desc' },
             },
-          },
-        });
+          }),
+          findLatestApprovedShift(this.prisma, scholarProfileId),
+        ]);
 
         if (!scholar) {
           throw new NotFoundException(
@@ -235,14 +242,11 @@ export class CoordinatorBaselineService {
           scholar.profile_id,
           scholar.academic_baseline_status,
           scholar.prospectus,
+          latestApprovedShift,
         );
 
         const activeProspectus = awaitingShiftUpload ? null : scholar.prospectus;
         if (activeProspectus && !activeProspectus.is_frozen) {
-          const latestApprovedShift = await findLatestApprovedShift(
-            this.prisma,
-            scholar.profile_id,
-          );
           const shiftReviewedMs = latestApprovedShift?.reviewed_at
             ? new Date(latestApprovedShift.reviewed_at).getTime()
             : 0;
