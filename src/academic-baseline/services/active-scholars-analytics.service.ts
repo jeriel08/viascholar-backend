@@ -1,5 +1,6 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service.js';
+import { AppCacheService } from '../../common/cache/app-cache.service.js';
 import { evaluateProspectusGraduation } from '../../common/utils/graduation-readiness.util.js';
 import { filterSupersededProspectusDocs } from '../utils/prospectus-documents.util.js';
 
@@ -7,11 +8,15 @@ import { filterSupersededProspectusDocs } from '../utils/prospectus-documents.ut
 export class ActiveScholarsAnalyticsService {
   private readonly logger = new Logger(ActiveScholarsAnalyticsService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly cacheService?: AppCacheService,
+  ) {}
 
   // Coordinator: Get all active scholars with real-time academic standing & financial summary
   async getCoordinatorActiveScholars() {
-    const scholars = await this.prisma.scholarProfile.findMany({
+    const fetchActive = async () => {
+      const scholars = await this.prisma.scholarProfile.findMany({
       where: {
         archived_at: null,
         OR: [
@@ -321,6 +326,11 @@ export class ActiveScholarsAnalyticsService {
         paymentHistory,
       };
     });
+    };
+
+    return this.cacheService?.wrap
+      ? this.cacheService.wrap('baseline:coordinator:active-scholars', fetchActive, 30_000)
+      : fetchActive();
   }
 
   /**

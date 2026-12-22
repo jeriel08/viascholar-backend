@@ -203,7 +203,7 @@ export class ApplicationStageService {
         },
       });
 
-      await this.auditService.log(
+      void this.auditService.log(
         employeeUserId,
         'APPLICANT_ARCHIVED',
         `Automatically archived applicant '${studentNameHelper(application.scholar_profile)}' (Profile #${application.scholar_profile_id}) because the application was REJECTED.`,
@@ -238,7 +238,7 @@ export class ApplicationStageService {
           data: { is_active: true },
         });
 
-        await this.auditService.log(
+        void this.auditService.log(
           employeeUserId,
           'APPLICANT_RESTORED',
           `Restored applicant '${studentNameHelper(profile)}' (Profile #${profile.profile_id}) because the application was reopened or approved.`,
@@ -253,11 +253,14 @@ export class ApplicationStageService {
     }
 
     // Audit log stage transition
-    await this.auditService.log(
+    void this.auditService.log(
       employeeUserId,
       'APPLICATION_STAGE_UPDATED',
       `Application ID ${applicationId} stage updated to '${dto.stage}' (${dto.status}).`,
     );
+
+    await this.cacheService?.delPattern?.('applications:list:');
+    await this.cacheService?.del?.('baseline:coordinator:active-scholars');
 
     // Dispatch email notification to student
     const studentEmail = application.scholar_profile?.user?.email;

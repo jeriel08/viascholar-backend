@@ -364,7 +364,7 @@ export class CoordinatorEnrollmentService {
         return updated;
       });
 
-      await this.auditService.log(
+      void this.auditService.log(
         userId,
         'VERIFY_TERM_ENROLLMENT',
         `Verified enrollment #${enrollmentId} for Scholar #${enrollment.scholar_profile_id} (PHP ${verifiedAmount}, awaiting batch endorsement to Grantor)`,
@@ -395,6 +395,7 @@ export class CoordinatorEnrollmentService {
         scholar_id: enrollment.scholar_profile_id,
         status: 'VERIFIED',
       });
+      await this.cacheService?.del?.('baseline:coordinator:active-scholars');
       await this.cacheService.delPattern('dashboard:coordinator:');
 
       return {
@@ -417,7 +418,7 @@ export class CoordinatorEnrollmentService {
         }),
       );
 
-      await this.auditService.log(
+      void this.auditService.log(
         userId,
         'APPROVE_TERM_ENROLLMENT',
         `Approved enrollment #${enrollmentId} for Scholar #${enrollment.scholar_profile_id} and queued disbursement of PHP ${approvedAmount}`,
@@ -458,6 +459,7 @@ export class CoordinatorEnrollmentService {
           `dashboard:scholar:${enrollment.scholar_profile.user_id}`,
         );
       }
+      await this.cacheService?.del?.('baseline:coordinator:active-scholars');
       await this.cacheService.delPattern('dashboard:coordinator:');
       await this.cacheService.delPattern('dashboard:grantor:');
 
@@ -499,11 +501,12 @@ export class CoordinatorEnrollmentService {
         );
       }
 
-      await this.auditService.log(
+      void this.auditService.log(
         userId,
         'REQUEST_CHANGES_TERM_ENROLLMENT',
         `Requested changes for enrollment #${enrollmentId}: ${dto.coordinator_notes || 'No notes'}`,
       );
+      await this.cacheService?.del?.('baseline:coordinator:active-scholars');
 
       this.eventsGateway.emitToUser(
         enrollment.scholar_profile.user_id,
@@ -556,11 +559,12 @@ export class CoordinatorEnrollmentService {
         );
       }
 
-      await this.auditService.log(
+      void this.auditService.log(
         userId,
         'REJECT_TERM_ENROLLMENT',
         `Rejected enrollment #${enrollmentId}: ${dto.coordinator_notes || 'No notes'}`,
       );
+      await this.cacheService?.del?.('baseline:coordinator:active-scholars');
 
       this.eventsGateway.emitToUser(
         enrollment.scholar_profile.user_id,
@@ -623,11 +627,13 @@ export class CoordinatorEnrollmentService {
       },
     });
 
-    await this.auditService.log(
+    void this.auditService.log(
       userId,
       'GRANTOR_APPROVE_DISBURSEMENT',
       `Grantor authorized disbursement #${updatedDisbursement.disbursement_id} of PHP ${updatedDisbursement.amount} for scholar #${enrollment.scholar_profile_id}`,
     );
+
+    await this.cacheService?.del?.('baseline:coordinator:active-scholars');
 
     this.eventsGateway.emitToStaff('disbursement:updated', {
       disbursement_id: updatedDisbursement.disbursement_id,
@@ -726,7 +732,7 @@ export class CoordinatorEnrollmentService {
     );
     const endorsedCount = txResults.length;
 
-    await this.auditService.log(
+    void this.auditService.log(
       userId,
       'BATCH_ENDORSE_TERM_ENROLLMENTS',
       `Batch endorsed ${endorsedCount} verified enrollment(s) to Grantor totaling PHP ${totalAmount.toFixed(2)} (IDs: ${uniqueIds.join(', ')}).`,
@@ -809,6 +815,7 @@ export class CoordinatorEnrollmentService {
         ];
       }),
     );
+    await this.cacheService?.del?.('baseline:coordinator:active-scholars');
     await this.cacheService.delPattern('dashboard:coordinator:');
     await this.cacheService.delPattern('dashboard:grantor:');
 

@@ -320,9 +320,10 @@ export class ApplicationsService {
       ? `Scholar (User ID: ${userId}) saved applicant details for application (ID: ${application.application_id}).`
       : `Scholar (User ID: ${userId}) updated applicant details for application (ID: ${application.application_id}).`;
 
+    void this.auditService.log(userId, auditAction, auditDetails);
     await Promise.all([
       this.cacheService.del(jwtUserCacheKey(userId)),
-      this.auditService.log(userId, auditAction, auditDetails),
+      this.cacheService?.delPattern?.('applications:list:'),
     ]);
 
     return application;
@@ -381,11 +382,12 @@ export class ApplicationsService {
       },
     });
 
-    await this.auditService.log(
+    void this.auditService.log(
       userId,
       'APPLICATION_SUBMITTED',
       `Scholar (User ID: ${userId}) submitted application (ID: ${application.application_id}).`,
     );
+    await this.cacheService?.delPattern?.('applications:list:');
 
     const studentName =
       `${scholar.first_name} ${scholar.last_name}`.trim() || 'Applicant';
@@ -496,7 +498,14 @@ export class ApplicationsService {
 
   // 3. Staff list all applications with filters (Drafts excluded)
   async findAll(query: QueryApplicationsDto) {
-    const where: Prisma.ApplicationWhereInput = {
+    const cacheKey = `applications:list:${JSON.stringify({
+      status: query.status ?? '',
+      track: query.track ?? '',
+      search: query.search ?? '',
+      include_archived: query.include_archived ?? '',
+    })}`;
+    const fetchApplications = async () => {
+      const where: Prisma.ApplicationWhereInput = {
       stage: { not: 'Draft' },
       ...(query.include_archived === 'true' ? {} : { archived_at: null }),
     };
@@ -652,6 +661,11 @@ export class ApplicationsService {
         general_average_source: gpa !== undefined ? 'verified' : null,
       };
     });
+    };
+
+    return this.cacheService?.wrap
+      ? this.cacheService.wrap(cacheKey, fetchApplications, 30_000)
+      : fetchApplications();
   }
 
   // 4. Staff views every document an applicant has uploaded (for coordinator

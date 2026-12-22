@@ -73,7 +73,7 @@ const createNotificationsMock = () => ({
 const createCacheMock = () => ({
   delPattern: vi.fn(),
   del: vi.fn(),
-  wrap: vi.fn(),
+  wrap: vi.fn((_key: string, factory: () => unknown) => factory()),
 });
 
 const makeScholar = (overrides: Record<string, unknown> = {}) => ({

@@ -857,6 +857,8 @@ export class AcademicChangeRequestService {
       this.cacheService.del(`baseline:review:${existing.scholar_profile_id}`),
       this.cacheService.del(`dashboard:scholar:${scholarUserId}`),
       this.cacheService?.del?.(jwtUserCacheKey(scholarUserId)),
+      this.cacheService?.del?.('baseline:coordinator:pending'),
+      this.cacheService?.del?.('baseline:coordinator:active-scholars'),
       this.cacheService.delPattern('dashboard:coordinator:'),
       this.cacheService.delPattern('dashboard:'),
     ]);

@@ -528,6 +528,8 @@ export class BaselineDocumentIngestionService {
       await this.cacheService.del(`baseline:review:${scholar.profile_id}`);
       await this.cacheService.del(`dashboard:scholar:${userId}`);
       await this.cacheService?.del?.(jwtUserCacheKey(userId));
+      await this.cacheService?.del?.('baseline:coordinator:pending');
+      await this.cacheService?.del?.('baseline:coordinator:active-scholars');
 
       const existing = this.jobsByUser.get(userId);
       this.jobsByUser.set(userId, {

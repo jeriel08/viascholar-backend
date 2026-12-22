@@ -142,38 +142,43 @@ export class CoordinatorBaselineService {
 
   // 1. Coordinator: Get all scholars awaiting baseline review / frozen status
   async getCoordinatorPendingBaselines() {
-    return this.prisma.scholarProfile.findMany({
-      where: {
-        academic_baseline_status: {
-          in: [
-            'PENDING_COORDINATOR_REVIEW',
-            'PENDING_SHIFT_PROSPECTUS',
-            'PENDING_PROSPECTUS',
-            'PENDING_HISTORICAL_CCG',
-            'BASELINE_FROZEN',
-          ],
+    const fetchPending = () =>
+      this.prisma.scholarProfile.findMany({
+        where: {
+          academic_baseline_status: {
+            in: [
+              'PENDING_COORDINATOR_REVIEW',
+              'PENDING_SHIFT_PROSPECTUS',
+              'PENDING_PROSPECTUS',
+              'PENDING_HISTORICAL_CCG',
+              'BASELINE_FROZEN',
+            ],
+          },
         },
-      },
-      include: {
-        user: { select: { email: true, role: true } },
-        school_grading_system: true,
-        prospectus: {
-          include: {
-            document: true,
-            frozen_by_employee: {
-              select: {
-                employee_id: true,
-                first_name: true,
-                last_name: true,
-                title: true,
-                user: { select: { role: true } },
+        include: {
+          user: { select: { email: true, role: true } },
+          school_grading_system: true,
+          prospectus: {
+            include: {
+              document: true,
+              frozen_by_employee: {
+                select: {
+                  employee_id: true,
+                  first_name: true,
+                  last_name: true,
+                  title: true,
+                  user: { select: { role: true } },
+                },
               },
             },
           },
         },
-      },
-      orderBy: { profile_id: 'desc' },
-    });
+        orderBy: { profile_id: 'desc' },
+      });
+
+    return this.cacheService?.wrap
+      ? this.cacheService.wrap('baseline:coordinator:pending', fetchPending, 30_000)
+      : fetchPending();
   }
 
   // 2. Coordinator: Get full side-by-side audit bundle for a scholar
@@ -436,7 +441,7 @@ export class CoordinatorBaselineService {
       },
     });
 
-    await this.auditService.log(
+    void this.auditService.log(
       employeeUserId,
       'COORDINATOR_UPDATED_BASELINE_SUBJECTS',
       `Coordinator updated ${dto.subjects.length} subjects on prospectus ID ${prospectusId}.`,
@@ -453,6 +458,8 @@ export class CoordinatorBaselineService {
     await this.cacheService.del(
       `baseline:review:${prospectus.scholar_profile_id}`,
     );
+    await this.cacheService?.del?.('baseline:coordinator:pending');
+    await this.cacheService?.del?.('baseline:coordinator:active-scholars');
 
     try {
       await this.prospectusTransitionService?.checkAndNotifyGraduationReadiness(
@@ -610,7 +617,7 @@ export class CoordinatorBaselineService {
         ? ` Year level updated from ${previousYearLevel ?? 'unset'} to ${updatedYearLevel}.`
         : '';
 
-    await this.auditService.log(
+    void this.auditService.log(
       employeeUserId,
       'BASELINE_FROZEN',
       `${roleLabel} ${employee.first_name} ${employee.last_name} (${employee.title || roleLabel}) froze academic baseline for scholar ${studentName} (Prospectus ID: ${prospectusId}). Remarks: ${dto?.remarks || 'None'}${yearLevelAuditSuffix}`,
@@ -645,6 +652,8 @@ export class CoordinatorBaselineService {
     await this.cacheService.del(
       `baseline:review:${prospectus.scholar_profile_id}`,
     );
+    await this.cacheService?.del?.('baseline:coordinator:pending');
+    await this.cacheService?.del?.('baseline:coordinator:active-scholars');
     await this.cacheService.delPattern('dashboard:coordinator:');
     await this.cacheService.delPattern('deadlines:');
 
@@ -706,7 +715,7 @@ export class CoordinatorBaselineService {
       data: { academic_baseline_status: 'PENDING_COORDINATOR_REVIEW' },
     });
 
-    await this.auditService.log(
+    void this.auditService.log(
       employeeUserId,
       'BASELINE_UNFROZEN',
       `Coordinator ${employee.first_name} ${employee.last_name} unlocked academic baseline for prospectus ID ${prospectusId}.`,
@@ -731,6 +740,8 @@ export class CoordinatorBaselineService {
     await this.cacheService.del(
       `baseline:review:${prospectus.scholar_profile_id}`,
     );
+    await this.cacheService?.del?.('baseline:coordinator:pending');
+    await this.cacheService?.del?.('baseline:coordinator:active-scholars');
     await this.cacheService.delPattern('dashboard:coordinator:');
     await this.cacheService.delPattern('deadlines:');
 
@@ -822,7 +833,7 @@ export class CoordinatorBaselineService {
       `${prospectus.scholar_profile?.first_name || ''} ${prospectus.scholar_profile?.last_name || ''}`.trim() ||
       'Scholar';
 
-    await this.auditService.log(
+    void this.auditService.log(
       employeeUserId,
       'BASELINE_REUPLOAD_REQUESTED',
       `Staff ${employee.first_name} ${employee.last_name} requested prospectus re-upload for ${studentName} (Prospectus ID: ${prospectusId}). Reason: ${trimmedReason}`,
@@ -842,6 +853,8 @@ export class CoordinatorBaselineService {
     await this.cacheService.del(
       `baseline:review:${prospectus.scholar_profile_id}`,
     );
+    await this.cacheService?.del?.('baseline:coordinator:pending');
+    await this.cacheService?.del?.('baseline:coordinator:active-scholars');
     await this.cacheService.delPattern('dashboard:coordinator:');
     await this.cacheService.delPattern('deadlines:');
 

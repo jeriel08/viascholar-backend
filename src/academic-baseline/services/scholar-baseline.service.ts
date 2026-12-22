@@ -383,6 +383,8 @@ export class ScholarBaselineService {
     await this.cacheService.del(`baseline:review:${scholar.profile_id}`);
     await this.cacheService.del(`dashboard:scholar:${userId}`);
     await this.cacheService?.del?.(jwtUserCacheKey(userId));
+    await this.cacheService?.del?.('baseline:coordinator:pending');
+    await this.cacheService?.del?.('baseline:coordinator:active-scholars');
 
     this.eventsGateway.emitToUser(userId, 'baseline:school_selected', {
       school_id: targetSchoolId,
@@ -623,6 +625,8 @@ export class ScholarBaselineService {
     await this.cacheService.del(`baseline:review:${scholar.profile_id}`);
     await this.cacheService.del(`dashboard:scholar:${userId}`);
     await this.cacheService?.del?.(jwtUserCacheKey(userId));
+    await this.cacheService?.del?.('baseline:coordinator:pending');
+    await this.cacheService?.del?.('baseline:coordinator:active-scholars');
     await this.cacheService.delPattern('dashboard:coordinator:');
     await this.cacheService.delPattern('dashboard:grantor:');
 
