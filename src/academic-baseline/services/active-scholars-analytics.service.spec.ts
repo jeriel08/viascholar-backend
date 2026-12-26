@@ -907,4 +907,250 @@ describe('ActiveScholarsAnalyticsService', () => {
       expect(details.metrics.health).toBe('good');
     });
   });
+
+  describe('term pace tracking', () => {
+    it('flags a scholar behind same-school peers without changing health standing', async () => {
+      prisma.scholarProfile.findMany.mockResolvedValue([
+        makeScholar({
+          profile_id: 1,
+          school_id: 10,
+          school_name: 'University of Mindanao',
+          enrollments: [
+            {
+              academic_year: '2023-2024',
+              semester: '2nd Semester',
+              status: 'APPROVED',
+              created_at: new Date('2024-01-10T08:00:00.000Z'),
+              disbursement: null,
+            },
+          ],
+          grade_reports: [],
+          disbursements: [],
+          academic_change_requests: [],
+        }),
+        makeScholar({
+          profile_id: 2,
+          school_id: 10,
+          school_name: 'University of Mindanao',
+          enrollments: [
+            {
+              academic_year: '2023-2024',
+              semester: '1st Semester',
+              status: 'APPROVED',
+              created_at: new Date('2023-08-10T08:00:00.000Z'),
+              disbursement: null,
+            },
+          ],
+          grade_reports: [
+            makeGradeReport({
+              academic_year: '2023-2024',
+              semester: '1st Semester',
+              status: 'APPROVED',
+            }),
+          ],
+          disbursements: [],
+          academic_change_requests: [],
+        }),
+      ]);
+
+      const results = await service.getCoordinatorActiveScholars();
+      const lead = results.find((r) => r.id === 1)!;
+      const behind = results.find((r) => r.id === 2)!;
+
+      expect(lead.term_pace.status).toBe('ON_TRACK');
+      expect(lead.term_pace.current_term_short).toBe('2023-2024 · 2nd Sem');
+      expect(lead.term_pace.benchmark_source).toBe('SCHOOL_COHORT');
+
+      expect(behind.term_pace.status).toBe('BEHIND');
+      expect(behind.term_pace.terms_behind).toBe(1);
+      expect(behind.term_pace.current_term_short).toBe('2023-2024 · 1st Sem');
+      expect(behind.term_pace.stage_label).toBe('Term Completed');
+      expect(behind.term_pace.benchmark_source).toBe('SCHOOL_COHORT');
+      expect(behind.term_pace.reason).toContain('1 term behind University of Mindanao peers');
+      expect(behind.health).toBe('good');
+    });
+
+    it('does not flag a 2nd Semester scholar as behind because a peer took Summer', async () => {
+      prisma.scholarProfile.findMany.mockResolvedValue([
+        makeScholar({
+          profile_id: 1,
+          school_id: 10,
+          school_name: 'University of Mindanao',
+          enrollments: [
+            {
+              academic_year: '2023-2024',
+              semester: 'Summer',
+              status: 'APPROVED',
+              disbursement: null,
+            },
+          ],
+          grade_reports: [],
+          disbursements: [],
+          academic_change_requests: [],
+        }),
+        makeScholar({
+          profile_id: 2,
+          school_id: 10,
+          school_name: 'University of Mindanao',
+          enrollments: [
+            {
+              academic_year: '2023-2024',
+              semester: '2nd Semester',
+              status: 'APPROVED',
+              disbursement: null,
+            },
+          ],
+          grade_reports: [],
+          disbursements: [],
+          academic_change_requests: [],
+        }),
+      ]);
+
+      const results = await service.getCoordinatorActiveScholars();
+      const regular = results.find((r) => r.id === 2)!;
+
+      expect(regular.term_pace.status).toBe('ON_TRACK');
+      expect(regular.term_pace.terms_behind).toBe(0);
+    });
+
+    it('falls back to systemSetting active term for single-scholar schools', async () => {
+      (prisma as Record<string, unknown>).systemSetting = {
+        findFirst: vi.fn().mockResolvedValue({
+          ay_rollover_month: 7,
+          strict_active_term_policy: true,
+          manual_academic_year: '2024-2025',
+          manual_semester: '1st Semester',
+          manual_override_expires_at: null,
+        }),
+      };
+      prisma.scholarProfile.findMany.mockResolvedValue([
+        makeScholar({
+          profile_id: 1,
+          school_id: 99,
+          school_name: 'Solo College',
+          enrollments: [
+            {
+              academic_year: '2023-2024',
+              semester: '2nd Semester',
+              status: 'APPROVED',
+              disbursement: null,
+            },
+          ],
+          grade_reports: [],
+          disbursements: [],
+          academic_change_requests: [],
+        }),
+      ]);
+
+      const [result] = await service.getCoordinatorActiveScholars();
+
+      expect(result.term_pace.status).toBe('BEHIND');
+      expect(result.term_pace.terms_behind).toBe(1);
+      expect(result.term_pace.benchmark_source).toBe('SYSTEM_TERM');
+      expect(result.term_pace.benchmark_term).toBe('AY 2024-2025 1st Semester');
+    });
+
+    it('evaluates different schools independently', async () => {
+      prisma.scholarProfile.findMany.mockResolvedValue([
+        makeScholar({
+          profile_id: 1,
+          school_id: 1,
+          school_name: 'School A',
+          enrollments: [{ academic_year: '2023-2024', semester: '2nd Semester', status: 'APPROVED', disbursement: null }],
+          grade_reports: [],
+          disbursements: [],
+          academic_change_requests: [],
+        }),
+        makeScholar({
+          profile_id: 2,
+          school_id: 1,
+          school_name: 'School A',
+          enrollments: [{ academic_year: '2023-2024', semester: '2nd Semester', status: 'APPROVED', disbursement: null }],
+          grade_reports: [],
+          disbursements: [],
+          academic_change_requests: [],
+        }),
+        makeScholar({
+          profile_id: 3,
+          school_id: 2,
+          school_name: 'School B',
+          enrollments: [{ academic_year: '2023-2024', semester: '1st Semester', status: 'APPROVED', disbursement: null }],
+          grade_reports: [],
+          disbursements: [],
+          academic_change_requests: [],
+        }),
+        makeScholar({
+          profile_id: 4,
+          school_id: 2,
+          school_name: 'School B',
+          enrollments: [{ academic_year: '2023-2024', semester: '1st Semester', status: 'APPROVED', disbursement: null }],
+          grade_reports: [],
+          disbursements: [],
+          academic_change_requests: [],
+        }),
+      ]);
+
+      const results = await service.getCoordinatorActiveScholars();
+      expect(results.find((r) => r.id === 3)!.term_pace.status).toBe('ON_TRACK');
+      expect(results.find((r) => r.id === 4)!.term_pace.status).toBe('ON_TRACK');
+    });
+
+    it('marks onboarding, pending shift, and graduation-ready scholars as not BEHIND', async () => {
+      prisma.scholarProfile.findMany.mockResolvedValue([
+        makeScholar({
+          profile_id: 1,
+          school_id: 10,
+          school_name: 'University of Mindanao',
+          enrollments: [{ academic_year: '2023-2024', semester: '2nd Semester', status: 'APPROVED', disbursement: null }],
+          grade_reports: [],
+          disbursements: [],
+          academic_change_requests: [],
+        }),
+        makeScholar({
+          profile_id: 2,
+          school_id: 10,
+          school_name: 'University of Mindanao',
+          academic_baseline_status: 'PENDING_PROSPECTUS',
+          enrollments: [],
+          grade_reports: [],
+          disbursements: [],
+          academic_change_requests: [],
+        }),
+        makeScholar({
+          profile_id: 3,
+          school_id: 10,
+          school_name: 'University of Mindanao',
+          enrollments: [{ academic_year: '2023-2024', semester: '1st Semester', status: 'APPROVED', disbursement: null }],
+          grade_reports: [],
+          disbursements: [],
+          academic_change_requests: [{ request_id: 5, change_type: 'PROGRAM_SHIFT', status: 'PENDING_GRANTOR' }],
+        }),
+        makeScholar({
+          profile_id: 4,
+          school_id: 10,
+          school_name: 'University of Mindanao',
+          current_year_level: 4,
+          prospectus: {
+            prospectus_id: 9,
+            is_frozen: true,
+            subjects: [
+              makeSubject({ year_level: 1, status: 'PASSED' }),
+              makeSubject({ year_level: 2, status: 'PASSED' }),
+              makeSubject({ year_level: 3, status: 'PASSED' }),
+              makeSubject({ year_level: 4, status: 'PASSED' }),
+            ],
+          },
+          enrollments: [{ academic_year: '2023-2024', semester: '1st Semester', status: 'APPROVED', disbursement: null }],
+          grade_reports: [],
+          disbursements: [],
+          academic_change_requests: [],
+        }),
+      ]);
+
+      const results = await service.getCoordinatorActiveScholars();
+      expect(results.find((r) => r.id === 2)!.term_pace.status).toBe('ON_HOLD');
+      expect(results.find((r) => r.id === 3)!.term_pace.status).toBe('ON_HOLD');
+      expect(results.find((r) => r.id === 4)!.term_pace.status).toBe('ON_TRACK');
+    });
+  });
 });

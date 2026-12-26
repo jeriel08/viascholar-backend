@@ -2,7 +2,9 @@ import { Injectable, Logger, NotFoundException, Optional } from '@nestjs/common'
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { AppCacheService } from '../../common/cache/app-cache.service.js';
 import { evaluateProspectusGraduation } from '../../common/utils/graduation-readiness.util.js';
+import { resolveActiveAcademicTerm } from '../../settings/utils/academic-term-policy.util.js';
 import { filterSupersededProspectusDocs } from '../utils/prospectus-documents.util.js';
+import { computeScholarsTermPace } from '../utils/term-pace.util.js';
 
 @Injectable()
 export class ActiveScholarsAnalyticsService {
@@ -16,93 +18,162 @@ export class ActiveScholarsAnalyticsService {
   // Coordinator: Get all active scholars with real-time academic standing & financial summary
   async getCoordinatorActiveScholars() {
     const fetchActive = async () => {
-      const scholars = await this.prisma.scholarProfile.findMany({
-      where: {
-        archived_at: null,
-        OR: [
-          { user: { role: 'SCHOLAR' } },
-          { applications: { some: { status: 'APPROVED' } } },
-          { contracts: { some: { status: 'SIGNED' } } },
-          {
-            academic_baseline_status: {
-              in: [
-                'BASELINE_FROZEN',
-                'PENDING_COORDINATOR_REVIEW',
-                'PENDING_HISTORICAL_CCG',
-                'PENDING_PROSPECTUS',
-              ],
-            },
+      const hasSettingsModel =
+        typeof (this.prisma as { systemSetting?: { findFirst?: unknown } })
+          .systemSetting?.findFirst === 'function';
+
+      const [scholars, systemSettings] = await Promise.all([
+        this.prisma.scholarProfile.findMany({
+          where: {
+            archived_at: null,
+            OR: [
+              { user: { role: 'SCHOLAR' } },
+              { applications: { some: { status: 'APPROVED' } } },
+              { contracts: { some: { status: 'SIGNED' } } },
+              {
+                academic_baseline_status: {
+                  in: [
+                    'BASELINE_FROZEN',
+                    'PENDING_COORDINATOR_REVIEW',
+                    'PENDING_HISTORICAL_CCG',
+                    'PENDING_PROSPECTUS',
+                  ],
+                },
+              },
+            ],
+            user: { is_active: true },
           },
-        ],
-        user: { is_active: true },
-      },
-      select: {
-        profile_id: true,
-        first_name: true,
-        last_name: true,
-        course_of_study: true,
-        school_name: true,
-        current_year_level: true,
-        academic_baseline_status: true,
-        user: {
           select: {
-            user_id: true,
-            email: true,
-          },
-        },
-        school_grading_system: {
-          select: {
+            profile_id: true,
+            first_name: true,
+            last_name: true,
+            course_of_study: true,
+            school_id: true,
             school_name: true,
-            grading_scale: true,
-            highest_grade: true,
-          },
-        },
-        grade_reports: {
-          orderBy: { submitted_at: 'desc' },
-          select: {
-            gpa: true,
-            academic_year: true,
-            semester: true,
-            status: true,
-            appeal_status: true,
-            evaluation_flag: true,
-          },
-        },
-        disbursements: {
-          orderBy: { disbursement_id: 'desc' },
-          select: {
-            amount: true,
-            status: true,
-            academic_year: true,
-            semester: true,
-            date_claimed: true,
-            date_issued: true,
-          },
-        },
-        documents: {
-          select: {
-            document_id: true,
-            document_type: true,
-            status: true,
-          },
-        },
-        prospectus: {
-          select: {
-            document_id: true,
-            is_frozen: true,
-            subjects: {
+            current_year_level: true,
+            academic_baseline_status: true,
+            user: {
               select: {
+                user_id: true,
+                email: true,
+              },
+            },
+            school_grading_system: {
+              select: {
+                school_name: true,
+                grading_scale: true,
+                highest_grade: true,
+              },
+            },
+            grade_reports: {
+              orderBy: { submitted_at: 'desc' },
+              select: {
+                gpa: true,
+                academic_year: true,
+                semester: true,
                 status: true,
-                grade: true,
-                units: true,
-                year_level: true,
+                appeal_status: true,
+                evaluation_flag: true,
+              },
+            },
+            disbursements: {
+              orderBy: { disbursement_id: 'desc' },
+              select: {
+                amount: true,
+                status: true,
+                academic_year: true,
+                semester: true,
+                date_claimed: true,
+                date_issued: true,
+              },
+            },
+            enrollments: {
+              orderBy: { created_at: 'desc' },
+              select: {
+                academic_year: true,
+                semester: true,
+                status: true,
+                created_at: true,
+                disbursement: {
+                  select: {
+                    status: true,
+                  },
+                },
+              },
+            },
+            academic_change_requests: {
+              where: { status: 'PENDING_GRANTOR' },
+              select: {
+                request_id: true,
+                change_type: true,
+                status: true,
+              },
+            },
+            documents: {
+              select: {
+                document_id: true,
+                document_type: true,
+                status: true,
+              },
+            },
+            prospectus: {
+              select: {
+                document_id: true,
+                is_frozen: true,
+                subjects: {
+                  select: {
+                    status: true,
+                    grade: true,
+                    units: true,
+                    year_level: true,
+                  },
+                },
               },
             },
           },
-        },
-      },
-      orderBy: { profile_id: 'desc' },
-    });
+          orderBy: { profile_id: 'desc' },
+        }),
+        hasSettingsModel
+          ? this.prisma.systemSetting.findFirst()
+          : Promise.resolve(null),
+      ]);
+
+      const gradEvalByProfile = new Map<
+        number,
+        ReturnType<typeof evaluateProspectusGraduation>
+      >();
+      for (const scholar of scholars) {
+        gradEvalByProfile.set(
+          scholar.profile_id,
+          evaluateProspectusGraduation(
+            scholar.prospectus,
+            scholar.current_year_level || 1,
+            false,
+          ),
+        );
+      }
+
+      const systemActiveTerm = hasSettingsModel
+        ? resolveActiveAcademicTerm(systemSettings)
+        : null;
+
+      const paceByProfile = computeScholarsTermPace(
+        scholars.map((scholar) => ({
+          profile_id: scholar.profile_id,
+          school_id: scholar.school_id,
+          school_name: scholar.school_name,
+          school_grading_system: scholar.school_grading_system,
+          academic_baseline_status: scholar.academic_baseline_status,
+          ready_for_graduation:
+            gradEvalByProfile.get(scholar.profile_id)?.isReadyForGraduation ??
+            false,
+          enrollments: scholar.enrollments,
+          grade_reports: scholar.grade_reports,
+          disbursements: scholar.disbursements,
+          academic_change_requests: scholar.academic_change_requests,
+        })),
+        systemActiveTerm,
+      );
 
     return scholars.map((scholar) => {
       const name =
@@ -298,11 +369,8 @@ export class ActiveScholarsAnalyticsService {
         });
       }
 
-      const gradEval = evaluateProspectusGraduation(
-        scholar.prospectus,
-        scholar.current_year_level || 1,
-        false,
-      );
+      const gradEval = gradEvalByProfile.get(scholar.profile_id)!;
+      const term_pace = paceByProfile.get(scholar.profile_id)!;
 
       return {
         id: scholar.profile_id,
@@ -321,6 +389,7 @@ export class ActiveScholarsAnalyticsService {
         docs: docsText,
         disbursement: disbText,
         health,
+        term_pace,
         currentPayment,
         gradeHistory,
         paymentHistory,
